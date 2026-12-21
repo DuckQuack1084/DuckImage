@@ -1,8 +1,8 @@
 use crate::library::ThemeChoice;
 use egui::{
     Button, Color32, Context, CornerRadius, CursorIcon, FontData, FontDefinitions, FontFamily,
-    FontId, Id, Mesh, Painter, Pos2, Response, Sense, Shadow, Shape, Stroke,
-    StrokeKind, TextStyle, Ui, Vec2, epaint::Vertex, vec2,
+    FontId, Galley, Id, Mesh, Painter, Pos2, Response, Sense, Shadow, Shape, Stroke, StrokeKind,
+    TextStyle, Ui, Vec2, epaint::Vertex, vec2,
 };
 use std::ops::RangeInclusive;
 
@@ -617,6 +617,21 @@ fn icon_button_full(
     }
 }
 
+/// Y position that optically centres a single-line galley's actual glyph ink on `center_y`.
+///
+/// A galley's box includes ascent, descent and line gap, so centring the box makes text
+/// look a pixel or two too low next to icons and chevrons. Centring the inked mesh bounds
+/// keeps labels visually aligned with vector icons at any font size.
+pub fn ink_centered_y(galley: &Galley, center_y: f32) -> f32 {
+    let ink = galley.mesh_bounds;
+    let ink_center = if ink.is_positive() {
+        ink.center().y
+    } else {
+        galley.size().y * 0.5
+    };
+    center_y - ink_center
+}
+
 /// Compact labelled button used for the top bar pills ("Transform", "Open").
 pub fn menu_pill_button(
     ui: &mut Ui,
@@ -672,7 +687,7 @@ fn pill_button_inner(
             x += 18.0 + 5.0;
         }
         ui.painter().galley(
-            Pos2::new(x, rect.center().y - galley.size().y * 0.5),
+            Pos2::new(x, ink_centered_y(&galley, rect.center().y)),
             galley.clone(),
             text_color(theme),
         );
@@ -680,8 +695,8 @@ fn pill_button_inner(
             draw_icon(
                 ui.painter(),
                 Icon::ChevronDown,
-                Pos2::new(x + galley.size().x + 4.0 + 7.0, rect.center().y + 0.5),
-                14.0,
+                Pos2::new(x + galley.size().x + 4.0 + 7.0, rect.center().y),
+                16.0,
                 muted_text(theme),
             );
         }
@@ -807,13 +822,13 @@ pub fn primary_button(ui: &mut Ui, label: &str, icon: Option<Icon>) -> Response 
                 ink,
             );
             ui.painter().galley(
-                Pos2::new(content_left + 22.0, rect.center().y - galley.size().y * 0.5),
+                Pos2::new(content_left + 22.0, ink_centered_y(&galley, rect.center().y)),
                 galley.clone(),
                 ink,
             );
         } else {
             ui.painter().galley(
-                Pos2::new(content_left, rect.center().y - galley.size().y * 0.5),
+                Pos2::new(content_left, ink_centered_y(&galley, rect.center().y)),
                 galley.clone(),
                 ink,
             );
@@ -889,7 +904,7 @@ pub fn menu_icon_action(
             ink,
         );
         ui.painter().galley(
-            Pos2::new(rect.left() + 40.0, rect.center().y - galley.size().y * 0.5),
+            Pos2::new(rect.left() + 40.0, ink_centered_y(&galley, rect.center().y)),
             galley,
             ink,
         );
@@ -902,7 +917,7 @@ pub fn menu_icon_action(
             ui.painter().galley(
                 Pos2::new(
                     rect.right() - 10.0 - hint.size().x,
-                    rect.center().y - hint.size().y * 0.5,
+                    ink_centered_y(&hint, rect.center().y),
                 ),
                 hint,
                 muted_text(theme),
@@ -935,15 +950,15 @@ pub fn dropdown_button(ui: &mut Ui, label: &str, min_width: f32) -> Response {
         };
         ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
         ui.painter().galley(
-            Pos2::new(rect.left() + 14.0, rect.center().y - galley.size().y * 0.5),
+            Pos2::new(rect.left() + 14.0, ink_centered_y(&galley, rect.center().y)),
             galley,
             text_color(theme),
         );
         draw_icon(
             ui.painter(),
             Icon::ChevronDown,
-            Pos2::new(rect.right() - 18.0, rect.center().y + 0.5),
-            15.0,
+            Pos2::new(rect.right() - 18.0, rect.center().y),
+            16.0,
             muted_text(theme),
         );
     }
@@ -1030,7 +1045,7 @@ pub fn link_button(ui: &mut Ui, label: &str) -> Response {
             accent_color(theme)
         };
         ui.painter().galley(
-            Pos2::new(rect.left(), rect.center().y - galley.size().y * 0.5),
+            Pos2::new(rect.left(), ink_centered_y(&galley, rect.center().y)),
             galley,
             color,
         );
@@ -1092,8 +1107,8 @@ pub fn icon_chevron_button(
             draw_icon(
                 ui.painter(),
                 Icon::ChevronDown,
-                Pos2::new(rect.right() - 13.5, rect.center().y + 0.5),
-                13.0,
+                Pos2::new(rect.right() - 13.5, rect.center().y),
+                14.0,
                 muted_text(theme),
             );
         }

@@ -443,6 +443,7 @@ pub struct ThumbnailWorker {
     sender: mpsc::Sender<PathBuf>,
     receiver: mpsc::Receiver<(PathBuf, Result<Thumbnail, String>)>,
     requested: HashSet<PathBuf>,
+    pending: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -495,12 +496,15 @@ impl ThumbnailWorker {
             sender: request_sender,
             receiver,
             requested: HashSet::new(),
+            pending: 0,
         }
     }
 
     pub fn request(&mut self, path: &Path) {
-        if self.requested.insert(path.to_path_buf()) {
-            let _ = self.sender.send(path.to_path_buf());
+        if self.requested.insert(path.to_path_buf())
+            && self.sender.send(path.to_path_buf()).is_ok()
+        {
+            self.pending += 1;
         }
     }
 
@@ -509,12 +513,18 @@ impl ThumbnailWorker {
         self.requested.remove(path);
     }
 
-    pub fn poll(&self) -> Vec<(PathBuf, Result<Thumbnail, String>)> {
+    pub fn poll(&mut self) -> Vec<(PathBuf, Result<Thumbnail, String>)> {
         let mut results = Vec::new();
         while let Ok(result) = self.receiver.try_recv() {
             results.push(result);
         }
+        self.pending = self.pending.saturating_sub(results.len());
         results
+    }
+
+    /// True while at least one requested thumbnail is still being decoded.
+    pub fn has_pending(&self) -> bool {
+        self.pending > 0
     }
 }
 

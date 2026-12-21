@@ -441,12 +441,29 @@ impl DuckApp {
         if self.slideshow_active || self.media.as_ref().is_some_and(LoadedMedia::is_playing) {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
+        if self
+            .media
+            .as_ref()
+            .is_some_and(LoadedMedia::waiting_for_video_frame)
+        {
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
         if self.fullscreen {
             ctx.request_repaint_after(Duration::from_millis(80));
         }
         self.update_fullscreen_chrome(ctx);
         ui::draw(self, ctx);
         self.draw_toast(ctx);
+        // New requests are sent while drawing. Repaint so their thumbnails show up
+        // in the viewer filmstrip without needing mouse movement.
+        if self.thumbnail_worker.has_pending()
+            && (self.page == Page::Gallery
+                || (self.page == Page::Viewer
+                    && self.preferences.show_filmstrip
+                    && self.chrome_visible))
+        {
+            ctx.request_repaint_after(Duration::from_millis(60));
+        }
     }
 
     fn update_fullscreen_chrome(&mut self, ctx: &Context) {

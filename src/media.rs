@@ -129,13 +129,19 @@ impl LoadedMedia {
         }
     }
 
-    pub fn texture(&self) -> &TextureHandle {
+    /// The texture to draw for this media, if the first frame is ready.
+    pub fn texture(&self) -> Option<&TextureHandle> {
         match self {
-            Self::Still { texture, .. } | Self::Animated { texture, .. } => texture,
-            Self::Video(player) => player
-                .texture
-                .as_ref()
-                .expect("Video texture is only rendered after the first frame"),
+            Self::Still { texture, .. } | Self::Animated { texture, .. } => Some(texture),
+            Self::Video(player) => player.texture.as_ref(),
+        }
+    }
+
+    /// True while a video waits for its next decoded frame.
+    pub fn waiting_for_video_frame(&self) -> bool {
+        match self {
+            Self::Video(player) => player.waiting_for_frame(),
+            _ => false,
         }
     }
 
@@ -370,7 +376,7 @@ impl LoadedMedia {
             Self::Video(player) => player
                 .latest_frame
                 .as_ref()
-                .map(|frame| (frame.width, frame.height, frame.pixels.clone())),
+                .map(|frame| (frame.width, frame.height, frame.rgba())),
         }
     }
 

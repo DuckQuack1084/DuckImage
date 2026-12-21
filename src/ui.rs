@@ -1,6 +1,5 @@
 use crate::app::{DuckApp, Page};
 use crate::library::{BackgroundChoice, ThemeChoice};
-use crate::media::LoadedMedia;
 use crate::pages;
 use crate::panels;
 use crate::theme::{self, Icon};
@@ -114,14 +113,11 @@ fn draw_canvas(app: &mut DuckApp, ui: &mut Ui, viewport: Rect) {
     };
     let dimensions = media.dimensions();
     let layout = app.view.layout(dimensions, viewport);
-    let has_texture = match media {
-        LoadedMedia::Video(player) => player.has_frame(),
-        _ => true,
-    };
-    if has_texture {
+    let texture = media.texture().cloned();
+    if let Some(texture) = texture {
         let image_rect = Rect::from_center_size(layout.center, layout.bounds);
         painter.with_clip_rect(viewport).add(theme::textured_mesh(
-            media.texture().id(),
+            texture.id(),
             layout.center,
             layout.size,
             app.view.rotation as f32 * std::f32::consts::FRAC_PI_2,
@@ -241,6 +237,10 @@ fn draw_minimap_hud(app: &mut DuckApp, ui: &mut Ui, viewport: Rect) {
     let Some(media) = &app.media else {
         return;
     };
+    // A video can be zoomed before its first frame is decoded.
+    let Some(texture) = media.texture() else {
+        return;
+    };
     let dimensions = media.dimensions();
     let max_size = 136.0;
     let aspect = (dimensions[0] / dimensions[1].max(1.0)).max(0.01);
@@ -266,7 +266,7 @@ fn draw_minimap_hud(app: &mut DuckApp, ui: &mut Ui, viewport: Rect) {
         StrokeKind::Inside,
     );
     painter.image(
-        media.texture().id(),
+        texture.id(),
         map_rect,
         Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
         Color32::WHITE,

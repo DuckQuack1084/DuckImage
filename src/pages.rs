@@ -200,7 +200,10 @@ fn drawer_row(
             galley
         };
         ui.painter().galley(
-            pos2(rect.left() + 46.0, rect.center().y - galley.size().y * 0.5),
+            pos2(
+                rect.left() + 46.0,
+                theme::ink_centered_y(&galley, rect.center().y),
+            ),
             galley,
             ink,
         );
@@ -210,7 +213,7 @@ fn drawer_row(
             ui.painter().galley(
                 pos2(
                     rect.right() - 12.0 - hint.size().x,
-                    rect.center().y - hint.size().y * 0.5,
+                    theme::ink_centered_y(&hint, rect.center().y),
                 ),
                 hint,
                 color,
@@ -609,7 +612,7 @@ fn gallery_action_pill(
             x += 22.0;
         }
         ui.painter().galley(
-            pos2(x, rect.center().y - galley.size().y * 0.5),
+            pos2(x, theme::ink_centered_y(&galley, rect.center().y)),
             galley,
             ink,
         );
@@ -1050,7 +1053,7 @@ fn gallery_tile(app: &mut DuckApp, ui: &mut Ui, entry: &LibraryEntry, size: Vec2
         painter.galley(
             pos2(
                 pill_rect.left() + 8.0 + 13.0 + 4.0,
-                pill_rect.center().y - text_galley.size().y * 0.5,
+                theme::ink_centered_y(&text_galley, pill_rect.center().y),
             ),
             text_galley,
             Color32::WHITE,
@@ -1094,7 +1097,10 @@ fn gallery_tile(app: &mut DuckApp, ui: &mut Ui, entry: &LibraryEntry, size: Vec2
                 Color32::from_black_alpha(165),
             );
             painter.galley(
-                pos2(label_rect.left() + 8.0, label_rect.center().y - galley.size().y * 0.5),
+                pos2(
+                    label_rect.left() + 8.0,
+                    theme::ink_centered_y(&galley, label_rect.center().y),
+                ),
                 galley,
                 Color32::WHITE,
             );

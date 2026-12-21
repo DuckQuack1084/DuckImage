@@ -1,4 +1,4 @@
-use egui::{ColorImage, Context, TextureHandle, TextureOptions};
+use egui::{Color32, ColorImage, Context, TextureHandle, TextureOptions};
 use image::RgbaImage;
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -214,7 +214,18 @@ pub fn find_tool(name: &str) -> Result<PathBuf, String> {
 pub struct VideoFrame {
     pub width: u32,
     pub height: u32,
-    pub pixels: Vec<u8>,
+    pub image: Arc<ColorImage>,
+}
+
+impl VideoFrame {
+    /// Returns the frame as raw RGBA bytes.
+    pub fn rgba(&self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(self.width as usize * self.height as usize * 4);
+        for pixel in &self.image.pixels {
+            bytes.extend_from_slice(&pixel.to_srgba_unmultiplied());
+        }
+        bytes
+    }
 }
 
 #[derive(Debug)]
@@ -263,6 +274,7 @@ pub struct VideoPlayer {
     pub speed: f64,
     pub texture: Option<TextureHandle>,
     pub latest_frame: Option<VideoFrame>,
+    pending_frame: Option<VideoFrame>,
     pub error: Option<String>,
     commands: mpsc::Sender<DecodeCommand>,
     events: mpsc::Receiver<VideoEvent>,
@@ -281,7 +293,8 @@ impl VideoPlayer {
         let manager = std::thread::Builder::new()
             .name("duck-video".into())
             .spawn(move || decode_manager(manager_path, commands, event_sender))
-            .expect("Could not start video worker");
+            .ok();
+        let started = manager.is_some();
         let mut player = Self {
             metadata,
             position: 0.0,
@@ -290,16 +303,23 @@ impl VideoPlayer {
             speed: 1.0,
             texture: None,
             latest_frame: None,
-            error: None,
+            pending_frame: None,
+            error: if started {
+                None
+            } else {
+                Some("Could not start the video worker.".into())
+            },
             commands: command_sender,
             events,
-            manager: Some(manager),
+            manager,
             generation: 0,
             waiting_for_frame: false,
             anchor: None,
             anchor_position: 0.0,
         };
-        player.seek(0.0);
+        if started {
+            player.seek(0.0);
+        }
         player
     }
 
@@ -312,10 +332,6 @@ impl VideoPlayer {
         } else {
             position.max(0.0)
         }
-    }
-
-    pub fn has_frame(&self) -> bool {
-        self.latest_frame.is_some()
     }
 
     pub fn waiting_for_frame(&self) -> bool {
@@ -353,6 +369,7 @@ impl VideoPlayer {
         self.playing = false;
         self.anchor = None;
         self.generation += 1;
+        self.pending_frame = None;
         let _ = self.commands.send(DecodeCommand::Stop);
         self.waiting_for_frame = false;
     }
@@ -392,6 +409,7 @@ impl VideoPlayer {
 
     fn start_decode(&mut self, position: f64, one_frame: bool) {
         self.generation += 1;
+        self.pending_frame = None;
         self.waiting_for_frame = true;
         self.error = None;
         if self
@@ -413,23 +431,13 @@ impl VideoPlayer {
         while let Ok(event) = self.events.try_recv() {
             match event {
                 VideoEvent::Frame { generation, frame } if generation == self.generation => {
-                    let image = ColorImage::from_rgba_unmultiplied(
-                        [frame.width as usize, frame.height as usize],
-                        &frame.pixels,
-                    );
-                    if let Some(texture) = self.texture.as_mut() {
-                        texture.set(image, TextureOptions::LINEAR);
-                    } else {
-                        self.texture = Some(ctx.load_texture(
-                            "duck-video-frame",
-                            image,
-                            TextureOptions::LINEAR,
-                        ));
-                    }
-                    self.latest_frame = Some(frame);
+                    // Keep only the newest frame. Older queued frames are dropped
+                    // before they reach the GPU, so slow frames do not pile up.
+                    self.pending_frame = Some(frame);
                     self.waiting_for_frame = false;
                 }
                 VideoEvent::Ended { generation } if generation == self.generation => {
+                    self.show_pending_frame(ctx);
                     self.waiting_for_frame = false;
                     if self.playing {
                         if self.loop_playback {
@@ -452,6 +460,7 @@ impl VideoPlayer {
                     generation,
                     message,
                 } if generation == self.generation => {
+                    self.show_pending_frame(ctx);
                     self.error = Some(message);
                     self.playing = false;
                     self.anchor = None;
@@ -460,6 +469,7 @@ impl VideoPlayer {
                 _ => {}
             }
         }
+        self.show_pending_frame(ctx);
         if self.playing {
             self.position = self.current_position();
         }
@@ -479,12 +489,30 @@ impl VideoPlayer {
         }
     }
 
+    /// Uploads the newest decoded frame to the GPU, if there is one.
+    fn show_pending_frame(&mut self, ctx: &Context) {
+        let Some(frame) = self.pending_frame.take() else {
+            return;
+        };
+        let image = frame.image.clone();
+        if let Some(texture) = self.texture.as_mut() {
+            texture.set(image, TextureOptions::LINEAR);
+        } else {
+            self.texture = Some(ctx.load_texture(
+                "duck-video-frame",
+                image,
+                TextureOptions::LINEAR,
+            ));
+        }
+        self.latest_frame = Some(frame);
+    }
+
     pub fn export_png(&self, path: &Path) -> Result<(), String> {
         let frame = self
             .latest_frame
             .as_ref()
             .ok_or("No video frame is available yet.")?;
-        let image = RgbaImage::from_raw(frame.width, frame.height, frame.pixels.clone())
+        let image = RgbaImage::from_raw(frame.width, frame.height, frame.rgba())
             .ok_or("Could not prepare the video frame.")?;
         image.save(path).map_err(|error| error.to_string())
     }
@@ -505,54 +533,112 @@ fn decode_manager(
     events: mpsc::SyncSender<VideoEvent>,
 ) {
     let mut active: Option<ActiveDecode> = None;
-    while let Ok(command) = commands.recv() {
-        match command {
-            DecodeCommand::Start {
-                generation,
-                position,
-                speed,
-                one_frame,
-            } => {
-                stop_decode(&mut active);
-                let cancelled = Arc::new(AtomicBool::new(false));
-                let child = Arc::new(Mutex::new(None));
-                let decoder_path = path.clone();
-                let decoder_cancelled = cancelled.clone();
-                let decoder_child = child.clone();
-                let decoder_events = events.clone();
-                let worker = std::thread::Builder::new()
-                    .name("duck-video-decode".into())
-                    .spawn(move || {
-                        if let Err(message) = decode_video(
-                            &decoder_path,
-                            position,
-                            speed,
-                            one_frame,
+    let mut metadata: Option<VideoMetadata> = None;
+    while let Ok(first) = commands.recv() {
+        // Take every command that is already queued. Fast seeks then start only
+        // the newest decoder, not one FFmpeg process for each slider step.
+        let mut batch = vec![first];
+        while let Ok(next) = commands.try_recv() {
+            batch.push(next);
+            if batch.len() >= 64 {
+                break;
+            }
+        }
+        let mut pending: Option<(u64, f64, f64, bool)> = None;
+        let mut quit = false;
+        for command in batch {
+            match command {
+                DecodeCommand::Start {
+                    generation,
+                    position,
+                    speed,
+                    one_frame,
+                } => pending = Some((generation, position, speed, one_frame)),
+                DecodeCommand::Stop => {
+                    pending = None;
+                    stop_decode(&mut active);
+                }
+                DecodeCommand::Shutdown => {
+                    quit = true;
+                    break;
+                }
+            }
+        }
+        if quit {
+            break;
+        }
+        let Some((generation, position, speed, one_frame)) = pending else {
+            continue;
+        };
+        stop_decode(&mut active);
+        let info = match metadata.clone() {
+            Some(info) => info,
+            None => match probe(&path) {
+                Ok(info) => {
+                    metadata = Some(info.clone());
+                    info
+                }
+                Err(message) => {
+                    let never = AtomicBool::new(false);
+                    let _ = send_event(
+                        &events,
+                        &never,
+                        VideoEvent::Failed { generation, message },
+                    );
+                    continue;
+                }
+            },
+        };
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let child = Arc::new(Mutex::new(None));
+        let decoder_path = path.clone();
+        let decoder_info = info;
+        let decoder_cancelled = cancelled.clone();
+        let decoder_child = child.clone();
+        let decoder_events = events.clone();
+        match std::thread::Builder::new()
+            .name("duck-video-decode".into())
+            .spawn(move || {
+                if let Err(message) = decode_video(
+                    &decoder_path,
+                    &decoder_info,
+                    position,
+                    speed,
+                    one_frame,
+                    generation,
+                    decoder_cancelled.clone(),
+                    decoder_child,
+                    &decoder_events,
+                ) && !decoder_cancelled.load(Ordering::SeqCst)
+                {
+                    let _ = send_event(
+                        &decoder_events,
+                        &decoder_cancelled,
+                        VideoEvent::Failed {
                             generation,
-                            decoder_cancelled.clone(),
-                            decoder_child,
-                            &decoder_events,
-                        ) && !decoder_cancelled.load(Ordering::SeqCst)
-                        {
-                            let _ = send_event(
-                                &decoder_events,
-                                &decoder_cancelled,
-                                VideoEvent::Failed {
-                                    generation,
-                                    message,
-                                },
-                            );
-                        }
-                    })
-                    .ok();
+                            message,
+                        },
+                    );
+                }
+            }) {
+            Ok(worker) => {
                 active = Some(ActiveDecode {
                     cancelled,
                     child,
-                    worker,
+                    worker: Some(worker),
                 });
             }
-            DecodeCommand::Stop => stop_decode(&mut active),
-            DecodeCommand::Shutdown => break,
+            Err(error) => {
+                let never = AtomicBool::new(false);
+                let _ = send_event(
+                    &events,
+                    &never,
+                    VideoEvent::Failed {
+                        generation,
+                        message: format!("Could not start the video decoder: {error}"),
+                    },
+                );
+            }
         }
     }
     stop_decode(&mut active);
@@ -581,6 +667,7 @@ fn send_event(
 #[allow(clippy::too_many_arguments)]
 fn decode_video(
     path: &Path,
+    metadata: &VideoMetadata,
     position: f64,
     speed: f64,
     one_frame: bool,
@@ -590,7 +677,6 @@ fn decode_video(
     events: &mpsc::SyncSender<VideoEvent>,
 ) -> Result<(), String> {
     let ffmpeg = find_tool("ffmpeg.exe")?;
-    let metadata = probe(path)?;
     let (width, height) = scaled_dimensions(metadata.width, metadata.height, MAX_DECODE_EDGE);
     let mut filters = Vec::new();
     if let Some(orientation) = orientation_filter(metadata.rotation) {
@@ -678,7 +764,14 @@ fn decode_video(
                 frame: VideoFrame {
                     width,
                     height,
-                    pixels: buffer.clone(),
+                    // Convert to GPU pixels here, off the UI thread.
+                    image: Arc::new(ColorImage::new(
+                        [width as usize, height as usize],
+                        buffer
+                            .chunks_exact(4)
+                            .map(|p| Color32::from_rgba_premultiplied(p[0], p[1], p[2], p[3]))
+                            .collect(),
+                    )),
                 },
             },
         ) {
@@ -831,6 +924,7 @@ mod tests {
         let child = Arc::new(Mutex::new(None));
         decode_video(
             &video_path,
+            &metadata,
             0.0,
             1.0,
             true,
@@ -844,7 +938,9 @@ mod tests {
             VideoEvent::Frame { generation, frame } => {
                 assert_eq!(generation, 1);
                 assert_eq!((frame.width, frame.height), (64, 48));
-                assert_eq!(frame.pixels.len(), 64 * 48 * 4);
+                assert_eq!(frame.image.size, [64, 48]);
+                assert_eq!(frame.image.pixels.len(), 64 * 48);
+                assert_eq!(frame.rgba().len(), 64 * 48 * 4);
             }
             other => panic!("expected a decoded frame, got {other:?}"),
         }

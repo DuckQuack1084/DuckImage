@@ -248,7 +248,7 @@ fn title_bar_viewer(
         );
         let pos = pos2(
             bar.center().x - galley.size().x * 0.5,
-            bar.center().y - galley.size().y * 0.5,
+            theme::ink_centered_y(&galley, bar.center().y),
         );
         ui.painter()
             .with_clip_rect(title_rect)
@@ -1314,82 +1314,116 @@ pub fn filmstrip(app: &mut DuckApp, ctx: &Context) {
                 }
                 ui.add_space(4.0);
                 let mut clicked: Option<PathBuf> = None;
-                let entries = app.entries.clone();
+                // Move the list out while drawing so the loop can call `&mut app`
+                // helpers without cloning every entry on every frame.
+                let entries = std::mem::take(&mut app.entries);
+                let count = entries.len();
+                const ITEM: f32 = 68.0;
+                const GAP: f32 = 6.0;
+                const STEP: f32 = ITEM + GAP;
                 ScrollArea::horizontal()
                     .id_salt("duck-filmstrip-scroll")
                     .auto_shrink([false, false])
                     .max_height(68.0)
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        ui.horizontal_centered(|ui| {
-                            for entry in &entries {
-                                let selected = app.current_path.as_ref() == Some(&entry.path);
-                                let (item_rect, response) =
-                                    ui.allocate_exact_size(vec2(68.0, 68.0), Sense::click());
-                                let thumb =
-                                    Rect::from_center_size(item_rect.center(), vec2(64.0, 64.0));
-                                if ui.is_rect_visible(item_rect) {
-                                    let painter = ui.painter();
-                                    if response.hovered() {
-                                        painter.rect_filled(
-                                            item_rect,
-                                            CornerRadius::same(6),
-                                            theme::hover_color(theme),
-                                        );
-                                    }
+                    .show_viewport(ui, |ui, viewport| {
+                        // Build tiles only for the on-screen part of the strip. A folder
+                        // can hold thousands of files, and laying out every tile each
+                        // frame makes the viewer slow.
+                        let first = ((viewport.min.x / STEP).floor() as usize).min(count);
+                        let last = (((viewport.max.x / STEP).ceil() as usize) + 1).min(count);
+                        let total_width = (count as f32 * STEP - GAP).max(0.0);
+                        let row = ui.max_rect();
+                        ui.allocate_space(vec2(total_width, ITEM));
+                        // The selected tile may be off-screen when the selection changed
+                        // with a key or a button. Scroll to it before drawing.
+                        if selection_changed
+                            && let Some(selected_index) = current_path
+                                .as_ref()
+                                .and_then(|path| entries.iter().position(|entry| &entry.path == path))
+                            && (selected_index < first || selected_index >= last)
+                        {
+                            let item_rect = Rect::from_min_size(
+                                pos2(row.left() + selected_index as f32 * STEP, row.top()),
+                                vec2(ITEM, ITEM),
+                            );
+                            ui.scroll_to_rect(item_rect, Some(Align::Center));
+                        }
+                        for index in first..last {
+                            let entry = &entries[index];
+                            let item_rect = Rect::from_min_size(
+                                pos2(row.left() + index as f32 * STEP, row.top()),
+                                vec2(ITEM, ITEM),
+                            );
+                            let response = ui.interact(
+                                item_rect,
+                                ui.id().with(("duck-filmstrip-item", index)),
+                                Sense::click(),
+                            );
+                            let selected = app.current_path.as_ref() == Some(&entry.path);
+                            let thumb =
+                                Rect::from_center_size(item_rect.center(), vec2(64.0, 64.0));
+                            if ui.is_rect_visible(item_rect) {
+                                let painter = ui.painter();
+                                if response.hovered() {
                                     painter.rect_filled(
+                                        item_rect,
+                                        CornerRadius::same(6),
+                                        theme::hover_color(theme),
+                                    );
+                                }
+                                painter.rect_filled(
+                                    thumb,
+                                    CornerRadius::same(4),
+                                    theme::background_color(theme),
+                                );
+                                if let Some(texture) = app.thumbnail_texture(&entry.path) {
+                                    let size = texture.size();
+                                    let fitted = fit_rect(
+                                        thumb,
+                                        [size[0] as f32, size[1] as f32],
+                                    );
+                                    painter.image(
+                                        texture.id(),
+                                        fitted,
+                                        Rect::from_min_max(
+                                            pos2(0.0, 0.0),
+                                            pos2(1.0, 1.0),
+                                        ),
+                                        Color32::WHITE,
+                                    );
+                                } else {
+                                    app.request_thumbnail(&entry.path);
+                                    let icon = match entry.kind {
+                                        MediaKind::Image => Icon::Image,
+                                        MediaKind::AnimatedImage => Icon::Gif,
+                                        MediaKind::Video => Icon::Video,
+                                    };
+                                    theme::draw_icon(
+                                        painter,
+                                        icon,
+                                        thumb.center(),
+                                        24.0,
+                                        theme::muted_text(theme),
+                                    );
+                                }
+                                if selected {
+                                    painter.rect_stroke(
                                         thumb,
                                         CornerRadius::same(4),
-                                        theme::background_color(theme),
+                                        Stroke::new(2.0_f32, theme::accent_color(theme)),
+                                        StrokeKind::Outside,
                                     );
-                                    if let Some(texture) = app.thumbnail_texture(&entry.path) {
-                                        let size = texture.size();
-                                        let fitted = fit_rect(
-                                            thumb,
-                                            [size[0] as f32, size[1] as f32],
-                                        );
-                                        painter.image(
-                                            texture.id(),
-                                            fitted,
-                                            Rect::from_min_max(
-                                                pos2(0.0, 0.0),
-                                                pos2(1.0, 1.0),
-                                            ),
-                                            Color32::WHITE,
-                                        );
-                                    } else {
-                                        app.request_thumbnail(&entry.path);
-                                        let icon = match entry.kind {
-                                            MediaKind::Image => Icon::Image,
-                                            MediaKind::AnimatedImage => Icon::Gif,
-                                            MediaKind::Video => Icon::Video,
-                                        };
-                                        theme::draw_icon(
-                                            painter,
-                                            icon,
-                                            thumb.center(),
-                                            24.0,
-                                            theme::muted_text(theme),
-                                        );
+                                    if selection_changed {
+                                        ui.scroll_to_rect(item_rect, Some(Align::Center));
                                     }
-                                    if selected {
-                                        painter.rect_stroke(
-                                            thumb,
-                                            CornerRadius::same(4),
-                                            Stroke::new(2.0_f32, theme::accent_color(theme)),
-                                            StrokeKind::Outside,
-                                        );
-                                        if selection_changed {
-                                            ui.scroll_to_rect(item_rect, Some(Align::Center));
-                                        }
-                                    }
-                                }
-                                if response.clicked() {
-                                    clicked = Some(entry.path.clone());
                                 }
                             }
-                        });
+                            if response.clicked() {
+                                clicked = Some(entry.path.clone());
+                            }
+                        }
                     });
+                app.entries = entries;
                 if let Some(path) = clicked
                     && app.current_path.as_ref() != Some(&path)
                 {
