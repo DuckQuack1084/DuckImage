@@ -1,0 +1,864 @@
+use egui::{ColorImage, Context, TextureHandle, TextureOptions};
+use image::RgbaImage;
+use serde::Deserialize;
+use std::collections::HashMap;
+use std::io::Read;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, TrySendError};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const MAX_DECODE_EDGE: u32 = 1920;
+
+#[derive(Debug, Clone)]
+pub struct VideoMetadata {
+    pub width: u32,
+    pub height: u32,
+    pub duration: f64,
+    pub fps: f64,
+    pub codec: String,
+    pub rotation: i32,
+}
+
+impl VideoMetadata {
+    pub fn dimensions(&self) -> [f32; 2] {
+        [self.width as f32, self.height as f32]
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ProbeOutput {
+    streams: Vec<ProbeStream>,
+    #[serde(default)]
+    format: ProbeFormat,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ProbeFormat {
+    #[serde(default)]
+    duration: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ProbeStream {
+    width: u32,
+    height: u32,
+    #[serde(default)]
+    duration: Option<String>,
+    #[serde(default)]
+    avg_frame_rate: Option<String>,
+    #[serde(default)]
+    r_frame_rate: Option<String>,
+    #[serde(default)]
+    codec_name: Option<String>,
+    #[serde(default)]
+    tags: HashMap<String, String>,
+    #[serde(default)]
+    side_data_list: Vec<ProbeSideData>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ProbeSideData {
+    #[serde(default)]
+    rotation: Option<i32>,
+}
+
+pub fn probe(path: &Path) -> Result<VideoMetadata, String> {
+    let ffprobe = find_tool("ffprobe.exe")?;
+    let output = Command::new(ffprobe)
+        .creation_flags(CREATE_NO_WINDOW)
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_streams",
+            "-show_format",
+            "-of",
+            "json",
+        ])
+        .arg(path)
+        .output()
+        .map_err(|error| format!("Could not start FFprobe: {error}"))?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    let probe: ProbeOutput = serde_json::from_slice(&output.stdout)
+        .map_err(|error| format!("Could not read video information: {error}"))?;
+    let stream = probe
+        .streams
+        .into_iter()
+        .next()
+        .ok_or("This file does not contain a supported video stream.")?;
+    let rotation = stream
+        .side_data_list
+        .iter()
+        .find_map(|data| data.rotation)
+        .or_else(|| {
+            stream
+                .tags
+                .get("rotate")
+                .and_then(|value| value.parse().ok())
+        })
+        .unwrap_or(0);
+    let (width, height) = display_dimensions(stream.width, stream.height, rotation);
+    let duration = stream
+        .duration
+        .as_deref()
+        .or(probe.format.duration.as_deref())
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .unwrap_or(0.0);
+    let fps = stream
+        .avg_frame_rate
+        .as_deref()
+        .or(stream.r_frame_rate.as_deref())
+        .and_then(parse_rate)
+        .filter(|value| *value > 0.0)
+        .unwrap_or(30.0);
+    Ok(VideoMetadata {
+        width,
+        height,
+        duration,
+        fps,
+        codec: stream
+            .codec_name
+            .unwrap_or_else(|| "VIDEO".into())
+            .to_uppercase(),
+        rotation,
+    })
+}
+
+fn parse_rate(value: &str) -> Option<f64> {
+    let (numerator, denominator) = value.split_once('/')?;
+    let numerator = numerator.parse::<f64>().ok()?;
+    let denominator = denominator.parse::<f64>().ok()?;
+    (denominator > 0.0).then_some(numerator / denominator)
+}
+
+fn display_dimensions(width: u32, height: u32, rotation: i32) -> (u32, u32) {
+    if rotation.rem_euclid(180) == 90 {
+        (height, width)
+    } else {
+        (width, height)
+    }
+}
+
+fn scaled_dimensions(width: u32, height: u32, max_edge: u32) -> (u32, u32) {
+    let largest = width.max(height);
+    if largest <= max_edge || largest == 0 {
+        return (width.max(1), height.max(1));
+    }
+    let ratio = max_edge as f64 / largest as f64;
+    (
+        ((width as f64 * ratio).round() as u32 / 2 * 2).max(2),
+        ((height as f64 * ratio).round() as u32 / 2 * 2).max(2),
+    )
+}
+
+fn orientation_filter(rotation: i32) -> Option<&'static str> {
+    match rotation.rem_euclid(360) {
+        90 => Some("transpose=clock"),
+        180 => Some("hflip,vflip"),
+        270 => Some("transpose=cclock"),
+        _ => None,
+    }
+}
+
+pub fn format_time(seconds: f64) -> String {
+    let seconds = if seconds.is_finite() && seconds > 0.0 {
+        seconds.round() as u64
+    } else {
+        0
+    };
+    let hours = seconds / 3600;
+    let minutes = seconds % 3600 / 60;
+    let remainder = seconds % 60;
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{remainder:02}")
+    } else {
+        format!("{minutes}:{remainder:02}")
+    }
+}
+
+pub fn find_tool(name: &str) -> Result<PathBuf, String> {
+    let mut candidates = Vec::new();
+    if let Ok(executable) = std::env::current_exe() {
+        let mut directory = executable.parent();
+        for _ in 0..5 {
+            if let Some(path) = directory {
+                candidates.push(path.join("binaries").join(name));
+                directory = path.parent();
+            }
+        }
+    }
+    candidates.push(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("binaries")
+            .join(name),
+    );
+    candidates
+        .into_iter()
+        .find(|path| path.is_file())
+        .ok_or_else(|| {
+            format!("{name} was not found. Keep it in the binaries folder next to Duck Image.")
+        })
+}
+
+#[derive(Debug)]
+pub struct VideoFrame {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
+}
+
+#[derive(Debug)]
+pub enum VideoEvent {
+    Frame { generation: u64, frame: VideoFrame },
+    Ended { generation: u64 },
+    Failed { generation: u64, message: String },
+}
+
+#[derive(Debug)]
+enum DecodeCommand {
+    Start {
+        generation: u64,
+        position: f64,
+        speed: f64,
+        one_frame: bool,
+    },
+    Stop,
+    Shutdown,
+}
+
+struct ActiveDecode {
+    cancelled: Arc<AtomicBool>,
+    child: Arc<Mutex<Option<Child>>>,
+    worker: Option<JoinHandle<()>>,
+}
+
+fn stop_decode(active: &mut Option<ActiveDecode>) {
+    let Some(decode) = active.take() else { return };
+    decode.cancelled.store(true, Ordering::SeqCst);
+    if let Ok(mut child) = decode.child.lock()
+        && let Some(process) = child.as_mut()
+    {
+        let _ = process.kill();
+    }
+    if let Some(worker) = decode.worker {
+        let _ = worker.join();
+    }
+}
+
+pub struct VideoPlayer {
+    pub metadata: VideoMetadata,
+    pub position: f64,
+    pub playing: bool,
+    pub loop_playback: bool,
+    pub speed: f64,
+    pub texture: Option<TextureHandle>,
+    pub latest_frame: Option<VideoFrame>,
+    pub error: Option<String>,
+    commands: mpsc::Sender<DecodeCommand>,
+    events: mpsc::Receiver<VideoEvent>,
+    manager: Option<JoinHandle<()>>,
+    generation: u64,
+    waiting_for_frame: bool,
+    anchor: Option<Instant>,
+    anchor_position: f64,
+}
+
+impl VideoPlayer {
+    pub fn new(path: PathBuf, metadata: VideoMetadata) -> Self {
+        let (command_sender, commands) = mpsc::channel();
+        let (event_sender, events) = mpsc::sync_channel(2);
+        let manager_path = path.clone();
+        let manager = std::thread::Builder::new()
+            .name("duck-video".into())
+            .spawn(move || decode_manager(manager_path, commands, event_sender))
+            .expect("Could not start video worker");
+        let mut player = Self {
+            metadata,
+            position: 0.0,
+            playing: false,
+            loop_playback: false,
+            speed: 1.0,
+            texture: None,
+            latest_frame: None,
+            error: None,
+            commands: command_sender,
+            events,
+            manager: Some(manager),
+            generation: 0,
+            waiting_for_frame: false,
+            anchor: None,
+            anchor_position: 0.0,
+        };
+        player.seek(0.0);
+        player
+    }
+
+    pub fn current_position(&self) -> f64 {
+        let position = self.anchor.map_or(self.position, |anchor| {
+            self.anchor_position + anchor.elapsed().as_secs_f64() * self.speed
+        });
+        if self.metadata.duration > 0.0 {
+            position.clamp(0.0, self.metadata.duration)
+        } else {
+            position.max(0.0)
+        }
+    }
+
+    pub fn has_frame(&self) -> bool {
+        self.latest_frame.is_some()
+    }
+
+    pub fn waiting_for_frame(&self) -> bool {
+        self.waiting_for_frame
+    }
+
+    pub fn toggle_playback(&mut self) {
+        if self.playing {
+            self.pause();
+        } else {
+            self.play();
+        }
+    }
+
+    pub fn play(&mut self) {
+        if self.playing {
+            return;
+        }
+        let mut position = self.current_position();
+        if self.metadata.duration > 0.0 && position >= self.metadata.duration - 0.05 {
+            position = 0.0;
+        }
+        self.position = position;
+        self.anchor_position = position;
+        self.anchor = Some(Instant::now());
+        self.playing = true;
+        self.start_decode(position, false);
+    }
+
+    pub fn pause(&mut self) {
+        if !self.playing && self.anchor.is_none() {
+            return;
+        }
+        self.position = self.current_position();
+        self.playing = false;
+        self.anchor = None;
+        self.generation += 1;
+        let _ = self.commands.send(DecodeCommand::Stop);
+        self.waiting_for_frame = false;
+    }
+
+    pub fn seek(&mut self, position: f64) {
+        self.position = if self.metadata.duration > 0.0 {
+            position.clamp(0.0, self.metadata.duration)
+        } else {
+            position.max(0.0)
+        };
+        if self.playing {
+            self.anchor_position = self.position;
+            self.anchor = Some(Instant::now());
+            self.start_decode(self.position, false);
+        } else {
+            self.generation += 1;
+            let _ = self.commands.send(DecodeCommand::Stop);
+            self.start_decode(self.position, true);
+        }
+    }
+
+    pub fn set_speed(&mut self, speed: f64) {
+        let speed = speed.clamp(0.25, 2.0);
+        if (speed - self.speed).abs() < 0.001 {
+            return;
+        }
+        let position = self.current_position();
+        self.speed = speed;
+        self.seek(position);
+    }
+
+    pub fn step(&mut self, frames: i32) {
+        let position = self.current_position() + frames as f64 / self.metadata.fps;
+        self.pause();
+        self.seek(position);
+    }
+
+    fn start_decode(&mut self, position: f64, one_frame: bool) {
+        self.generation += 1;
+        self.waiting_for_frame = true;
+        self.error = None;
+        if self
+            .commands
+            .send(DecodeCommand::Start {
+                generation: self.generation,
+                position,
+                speed: self.speed,
+                one_frame,
+            })
+            .is_err()
+        {
+            self.error = Some("The video worker stopped unexpectedly.".into());
+            self.playing = false;
+        }
+    }
+
+    pub fn poll(&mut self, ctx: &Context) {
+        while let Ok(event) = self.events.try_recv() {
+            match event {
+                VideoEvent::Frame { generation, frame } if generation == self.generation => {
+                    let image = ColorImage::from_rgba_unmultiplied(
+                        [frame.width as usize, frame.height as usize],
+                        &frame.pixels,
+                    );
+                    if let Some(texture) = self.texture.as_mut() {
+                        texture.set(image, TextureOptions::LINEAR);
+                    } else {
+                        self.texture = Some(ctx.load_texture(
+                            "duck-video-frame",
+                            image,
+                            TextureOptions::LINEAR,
+                        ));
+                    }
+                    self.latest_frame = Some(frame);
+                    self.waiting_for_frame = false;
+                }
+                VideoEvent::Ended { generation } if generation == self.generation => {
+                    self.waiting_for_frame = false;
+                    if self.playing {
+                        if self.loop_playback {
+                            self.playing = false;
+                            self.anchor = None;
+                            self.position = 0.0;
+                            self.play();
+                        } else {
+                            self.playing = false;
+                            self.anchor = None;
+                            if self.metadata.duration > 0.0 {
+                                self.position = self.metadata.duration;
+                            }
+                        }
+                    } else {
+                        self.anchor = None;
+                    }
+                }
+                VideoEvent::Failed {
+                    generation,
+                    message,
+                } if generation == self.generation => {
+                    self.error = Some(message);
+                    self.playing = false;
+                    self.anchor = None;
+                    self.waiting_for_frame = false;
+                }
+                _ => {}
+            }
+        }
+        if self.playing {
+            self.position = self.current_position();
+        }
+        if self.playing
+            && self.metadata.duration > 0.0
+            && self.current_position() >= self.metadata.duration
+        {
+            if self.loop_playback {
+                self.playing = false;
+                self.anchor = None;
+                self.position = 0.0;
+                self.play();
+            } else {
+                self.pause();
+                self.position = self.metadata.duration;
+            }
+        }
+    }
+
+    pub fn export_png(&self, path: &Path) -> Result<(), String> {
+        let frame = self
+            .latest_frame
+            .as_ref()
+            .ok_or("No video frame is available yet.")?;
+        let image = RgbaImage::from_raw(frame.width, frame.height, frame.pixels.clone())
+            .ok_or("Could not prepare the video frame.")?;
+        image.save(path).map_err(|error| error.to_string())
+    }
+}
+
+impl Drop for VideoPlayer {
+    fn drop(&mut self) {
+        let _ = self.commands.send(DecodeCommand::Shutdown);
+        if let Some(manager) = self.manager.take() {
+            let _ = manager.join();
+        }
+    }
+}
+
+fn decode_manager(
+    path: PathBuf,
+    commands: mpsc::Receiver<DecodeCommand>,
+    events: mpsc::SyncSender<VideoEvent>,
+) {
+    let mut active: Option<ActiveDecode> = None;
+    while let Ok(command) = commands.recv() {
+        match command {
+            DecodeCommand::Start {
+                generation,
+                position,
+                speed,
+                one_frame,
+            } => {
+                stop_decode(&mut active);
+                let cancelled = Arc::new(AtomicBool::new(false));
+                let child = Arc::new(Mutex::new(None));
+                let decoder_path = path.clone();
+                let decoder_cancelled = cancelled.clone();
+                let decoder_child = child.clone();
+                let decoder_events = events.clone();
+                let worker = std::thread::Builder::new()
+                    .name("duck-video-decode".into())
+                    .spawn(move || {
+                        if let Err(message) = decode_video(
+                            &decoder_path,
+                            position,
+                            speed,
+                            one_frame,
+                            generation,
+                            decoder_cancelled.clone(),
+                            decoder_child,
+                            &decoder_events,
+                        ) && !decoder_cancelled.load(Ordering::SeqCst)
+                        {
+                            let _ = send_event(
+                                &decoder_events,
+                                &decoder_cancelled,
+                                VideoEvent::Failed {
+                                    generation,
+                                    message,
+                                },
+                            );
+                        }
+                    })
+                    .ok();
+                active = Some(ActiveDecode {
+                    cancelled,
+                    child,
+                    worker,
+                });
+            }
+            DecodeCommand::Stop => stop_decode(&mut active),
+            DecodeCommand::Shutdown => break,
+        }
+    }
+    stop_decode(&mut active);
+}
+
+fn send_event(
+    events: &mpsc::SyncSender<VideoEvent>,
+    cancelled: &AtomicBool,
+    mut event: VideoEvent,
+) -> bool {
+    loop {
+        if cancelled.load(Ordering::SeqCst) {
+            return false;
+        }
+        match events.try_send(event) {
+            Ok(()) => return true,
+            Err(TrySendError::Full(returned)) => {
+                event = returned;
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            Err(TrySendError::Disconnected(_)) => return false,
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn decode_video(
+    path: &Path,
+    position: f64,
+    speed: f64,
+    one_frame: bool,
+    generation: u64,
+    cancelled: Arc<AtomicBool>,
+    shared_child: Arc<Mutex<Option<Child>>>,
+    events: &mpsc::SyncSender<VideoEvent>,
+) -> Result<(), String> {
+    let ffmpeg = find_tool("ffmpeg.exe")?;
+    let metadata = probe(path)?;
+    let (width, height) = scaled_dimensions(metadata.width, metadata.height, MAX_DECODE_EDGE);
+    let mut filters = Vec::new();
+    if let Some(orientation) = orientation_filter(metadata.rotation) {
+        filters.push(orientation.to_owned());
+    }
+    filters.push(format!("setpts=(PTS-STARTPTS)/{speed:.6}"));
+    if (width, height) != (metadata.width, metadata.height) {
+        filters.push(format!("scale={width}:{height}"));
+    }
+    let mut command = Command::new(ffmpeg);
+    command
+        .creation_flags(CREATE_NO_WINDOW)
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostdin",
+            "-threads",
+            "4",
+            "-noautorotate",
+            "-ss",
+        ])
+        .arg(format!("{position:.3}"))
+        .arg("-i")
+        .arg(path)
+        .args(["-map", "0:v:0", "-an", "-sn", "-dn", "-vf"])
+        .arg(filters.join(","))
+        .args(["-f", "rawvideo", "-pix_fmt", "rgba"]);
+    if one_frame {
+        command.args(["-frames:v", "1"]);
+    }
+    command
+        .arg("pipe:1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("Could not start FFmpeg: {error}"))?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or("Could not open the FFmpeg video stream.")?;
+    let stderr = child.stderr.take();
+    {
+        let mut guard = shared_child
+            .lock()
+            .map_err(|_| "Video process lock failed.")?;
+        *guard = Some(child);
+    }
+    if let Some(mut stderr) = stderr {
+        let _ = std::thread::Builder::new()
+            .name("duck-video-stderr".into())
+            .spawn(move || {
+                let mut buffer = [0_u8; 1024];
+                while let Ok(size) = stderr.read(&mut buffer) {
+                    if size == 0 {
+                        break;
+                    }
+                }
+            });
+    }
+    if cancelled.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    let frame_size = width as usize * height as usize * 4;
+    let mut buffer = vec![0_u8; frame_size];
+    loop {
+        if cancelled.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        if let Err(error) = stdout.read_exact(&mut buffer) {
+            if error.kind() == std::io::ErrorKind::UnexpectedEof
+                && !cancelled.load(Ordering::SeqCst)
+            {
+                let _ = send_event(events, &cancelled, VideoEvent::Ended { generation });
+                return Ok(());
+            }
+            return Err(format!("Could not read the decoded video: {error}"));
+        }
+        if !send_event(
+            events,
+            &cancelled,
+            VideoEvent::Frame {
+                generation,
+                frame: VideoFrame {
+                    width,
+                    height,
+                    pixels: buffer.clone(),
+                },
+            },
+        ) {
+            return Ok(());
+        }
+        if one_frame {
+            let _ = send_event(events, &cancelled, VideoEvent::Ended { generation });
+            return Ok(());
+        }
+    }
+}
+
+pub fn decode_thumbnail(path: &Path, max_width: u32, max_height: u32) -> Result<RgbaImage, String> {
+    let metadata = probe(path)?;
+    let (width, height) =
+        scaled_dimensions(metadata.width, metadata.height, max_width.max(max_height));
+    let ratio = (max_width as f64 / width as f64).min(max_height as f64 / height as f64);
+    let (width, height) = (
+        ((width as f64 * ratio).round() as u32 / 2 * 2).max(2),
+        ((height as f64 * ratio).round() as u32 / 2 * 2).max(2),
+    );
+    let seek = if metadata.duration > 1.0 { 1.0 } else { 0.0 };
+    let mut filters = Vec::new();
+    if let Some(orientation) = orientation_filter(metadata.rotation) {
+        filters.push(orientation.to_owned());
+    }
+    filters.push(format!("scale={width}:{height}"));
+    let ffmpeg = find_tool("ffmpeg.exe")?;
+    let output = Command::new(ffmpeg)
+        .creation_flags(CREATE_NO_WINDOW)
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostdin",
+            "-noautorotate",
+            "-ss",
+        ])
+        .arg(format!("{seek:.3}"))
+        .arg("-i")
+        .arg(path)
+        .args(["-map", "0:v:0", "-an", "-frames:v", "1", "-vf"])
+        .arg(filters.join(","))
+        .args(["-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"])
+        .output()
+        .map_err(|error| format!("Could not create a video preview: {error}"))?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    RgbaImage::from_raw(width, height, output.stdout)
+        .ok_or_else(|| "Could not read the video preview.".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn full_frame_queue_can_be_cancelled() {
+        let (sender, receiver) = mpsc::sync_channel(0);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let finished = Arc::new(AtomicBool::new(false));
+        let worker_cancelled = cancelled.clone();
+        let worker_finished = finished.clone();
+        let worker = std::thread::Builder::new()
+            .name("duck-video-cancel-test".into())
+            .spawn(move || {
+                send_event(
+                    &sender,
+                    &worker_cancelled,
+                    VideoEvent::Ended { generation: 1 },
+                );
+                worker_finished.store(true, Ordering::SeqCst);
+            })
+            .unwrap();
+
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(!finished.load(Ordering::SeqCst));
+        cancelled.store(true, Ordering::SeqCst);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !finished.load(Ordering::SeqCst) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(finished.load(Ordering::SeqCst));
+        worker.join().unwrap();
+        assert!(receiver.try_recv().is_err());
+    }
+
+    #[test]
+    fn parses_frame_rates_and_times() {
+        let rate = parse_rate("30000/1001").expect("valid frame rate");
+        assert!((rate - 29.970_029_970_029_966).abs() < 1e-12);
+        assert_eq!(parse_rate("0/0"), None);
+        assert_eq!(format_time(65.4), "1:05");
+        assert_eq!(format_time(3661.0), "1:01:01");
+    }
+
+    #[test]
+    fn swaps_rotated_dimensions() {
+        assert_eq!(display_dimensions(1920, 1080, 90), (1080, 1920));
+        assert_eq!(display_dimensions(1920, 1080, 0), (1920, 1080));
+        let (width, height) = scaled_dimensions(3840, 2160, 1920);
+        assert_eq!((width, height), (1920, 1080));
+    }
+
+    #[test]
+    fn probes_and_decodes_bundled_video() {
+        let ffmpeg = find_tool("ffmpeg.exe").unwrap();
+        let directory =
+            std::env::temp_dir().join(format!("duck-image-video-test-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let video_path = directory.join("sample.mp4");
+        let output = Command::new(ffmpeg)
+            .creation_flags(CREATE_NO_WINDOW)
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-nostdin",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=size=64x48:rate=10",
+                "-t",
+                "1.0",
+                "-c:v",
+                "mpeg4",
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .arg(&video_path)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let metadata = probe(&video_path).unwrap();
+        assert_eq!((metadata.width, metadata.height), (64, 48));
+        assert!((metadata.duration - 1.0).abs() < 0.05);
+        assert!((metadata.fps - 10.0).abs() < 0.01);
+
+        let thumbnail = decode_thumbnail(&video_path, 32, 32).unwrap();
+        assert_eq!((thumbnail.width(), thumbnail.height()), (32, 24));
+
+        let (events, received) = mpsc::sync_channel(4);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let child = Arc::new(Mutex::new(None));
+        decode_video(
+            &video_path,
+            0.0,
+            1.0,
+            true,
+            1,
+            cancelled,
+            child.clone(),
+            &events,
+        )
+        .unwrap();
+        match received.recv().unwrap() {
+            VideoEvent::Frame { generation, frame } => {
+                assert_eq!(generation, 1);
+                assert_eq!((frame.width, frame.height), (64, 48));
+                assert_eq!(frame.pixels.len(), 64 * 48 * 4);
+            }
+            other => panic!("expected a decoded frame, got {other:?}"),
+        }
+        assert!(matches!(
+            received.recv().unwrap(),
+            VideoEvent::Ended { generation: 1 }
+        ));
+        if let Ok(mut guard) = child.lock()
+            && let Some(mut process) = guard.take()
+        {
+            let _ = process.kill();
+            let _ = process.wait();
+        }
+
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+}

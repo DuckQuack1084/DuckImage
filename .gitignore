@@ -1,0 +1,21 @@
+# Local toolchains and download/build caches (recreated by tools\bootstrap.ps1)
+.build/
+.downloads/
+.rustup/
+.cargo/bin/
+.cargo/registry/
+.cargo/git/
+.cargo/.global-cache
+.cargo/.package-cache
+.cargo/.package-cache-mutate
+binaries/
+vendor/
+tools/rustup-init.exe
+__pycache__/
+
+# Packaged build outputs and local artifacts
+Duck Image/
+Duck Image Setup.exe
+Duck Image-share.zip
+download*
+*.log

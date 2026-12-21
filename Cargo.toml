@@ -1,0 +1,23 @@
+[package]
+name = "duck-image"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "A fast, native Rust image, GIF, and video viewer for Windows."
+license = "MIT"
+default-run = "duck-image"
+
+[dependencies]
+arboard = "3.5"
+eframe = { version = "0.32", default-features = false, features = ["default_fonts", "glow", "accesskit"] }
+egui = { version = "0.32", default-features = false, features = ["default_fonts"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp", "ico", "tiff", "tga", "pnm", "dds", "hdr", "exr", "qoi"] }
+rfd = "0.15"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
