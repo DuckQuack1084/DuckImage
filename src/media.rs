@@ -13,6 +13,9 @@ use std::sync::mpsc;
 const MAX_IMAGE_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_ANIMATION_FRAMES: usize = 1200;
 const MAX_ANIMATION_BYTES: u64 = 512 * 1024 * 1024;
+/// Large stills are uploaded to the GPU and their CPU buffer is released. The
+/// file is decoded again only when the user copies, exports, or resizes it.
+const MAX_RETAINED_PIXELS: u64 = 8_000_000;
 
 #[derive(Debug)]
 pub enum DecodedMedia {
@@ -39,7 +42,9 @@ pub struct AnimationFrame {
 pub enum LoadedMedia {
     Still {
         format: String,
-        pixels: RgbaImage,
+        size: [u32; 2],
+        pixels: Option<RgbaImage>,
+        source_path: PathBuf,
         texture: TextureHandle,
     },
     Animated {
@@ -55,20 +60,24 @@ pub enum LoadedMedia {
 }
 
 impl LoadedMedia {
-    pub fn new(decoded: DecodedMedia, ctx: &Context) -> Self {
+    pub fn new(decoded: DecodedMedia, source_path: &Path, ctx: &Context) -> Self {
         match decoded {
             DecodedMedia::Still { format, pixels } => {
+                let size = [pixels.width(), pixels.height()];
                 let texture = ctx.load_texture(
                     "duck-still-image",
                     ColorImage::from_rgba_unmultiplied(
-                        [pixels.width() as usize, pixels.height() as usize],
+                        [size[0] as usize, size[1] as usize],
                         pixels.as_raw(),
                     ),
                     TextureOptions::LINEAR,
                 );
+                let pixels = should_retain_pixels(size).then_some(pixels);
                 Self::Still {
                     format,
+                    size,
                     pixels,
+                    source_path: source_path.to_path_buf(),
                     texture,
                 }
             }
@@ -102,6 +111,7 @@ impl LoadedMedia {
     pub fn sample_pixel(&self, x: u32, y: u32) -> Option<[u8; 4]> {
         match self {
             Self::Still { pixels, .. } => {
+                let pixels = pixels.as_ref()?;
                 if x < pixels.width() && y < pixels.height() {
                     Some(pixels.get_pixel(x, y).0)
                 } else {
@@ -125,7 +135,7 @@ impl LoadedMedia {
 
     pub fn dimensions(&self) -> [f32; 2] {
         match self {
-            Self::Still { pixels, .. } => [pixels.width() as f32, pixels.height() as f32],
+            Self::Still { size, .. } => [size[0] as f32, size[1] as f32],
             Self::Animated { frames, .. } => {
                 let image = &frames[0].pixels;
                 [image.width() as f32, image.height() as f32]
@@ -365,23 +375,38 @@ impl LoadedMedia {
         }
     }
 
-    pub fn copy_pixels(&self) -> Option<(u32, u32, Vec<u8>)> {
+    /// True when the current frame is ready to copy or export.
+    pub fn has_frame(&self) -> bool {
         match self {
-            Self::Still { pixels, .. } => {
-                Some((pixels.width(), pixels.height(), pixels.as_raw().clone()))
-            }
+            Self::Still { .. } => true,
+            Self::Animated { frames, .. } => !frames.is_empty(),
+            Self::Video(player) => player.latest_frame.is_some(),
+        }
+    }
+
+    pub fn copy_pixels(&self) -> Result<(u32, u32, Vec<u8>), String> {
+        match self {
+            Self::Still {
+                pixels,
+                source_path,
+                ..
+            } => match pixels {
+                Some(pixels) => Ok((pixels.width(), pixels.height(), pixels.as_raw().clone())),
+                None => reload_still_pixels(source_path),
+            },
             Self::Animated {
                 frames,
                 frame_index,
                 ..
             } => {
                 let image = &frames[*frame_index].pixels;
-                Some((image.width(), image.height(), image.as_raw().clone()))
+                Ok((image.width(), image.height(), image.as_raw().clone()))
             }
             Self::Video(player) => player
                 .latest_frame
                 .as_ref()
-                .map(|frame| (frame.width, frame.height, frame.rgba())),
+                .map(|frame| (frame.width, frame.height, frame.rgba()))
+                .ok_or_else(|| "Wait for the first frame before copying or exporting.".into()),
         }
     }
 
@@ -389,13 +414,26 @@ impl LoadedMedia {
         match self {
             Self::Video(player) => player.export_png(path),
             _ => {
-                let (width, height, pixels) =
-                    self.copy_pixels().ok_or("No frame is available yet.")?;
+                let (width, height, pixels) = self.copy_pixels()?;
                 let image = RgbaImage::from_raw(width, height, pixels)
                     .ok_or("Could not prepare this frame for export.")?;
                 image.save(path).map_err(|error| error.to_string())
             }
         }
+    }
+}
+
+fn should_retain_pixels(size: [u32; 2]) -> bool {
+    u64::from(size[0]) * u64::from(size[1]) <= MAX_RETAINED_PIXELS
+}
+
+/// Decodes a still again when its CPU pixel buffer was released after upload.
+fn reload_still_pixels(path: &Path) -> Result<(u32, u32, Vec<u8>), String> {
+    match load(path)? {
+        DecodedMedia::Still { pixels, .. } => {
+            Ok((pixels.width(), pixels.height(), pixels.into_raw()))
+        }
+        _ => Err("This file is no longer a still image. Reopen it to refresh.".into()),
     }
 }
 
@@ -666,6 +704,14 @@ mod tests {
     }
 
     #[test]
+    fn retains_only_moderate_stills_in_memory() {
+        assert!(should_retain_pixels([1920, 1080]));
+        assert!(should_retain_pixels([4000, 2000]));
+        assert!(!should_retain_pixels([6000, 4000]));
+        assert!(!should_retain_pixels([8000, 6000]));
+    }
+
+    #[test]
     fn names_ffmpeg_backed_formats() {
         assert_eq!(ffmpeg_format_name(Path::new("photo.avif")), "AVIF");
         assert_eq!(ffmpeg_format_name(Path::new("photo.HEIC")), "HEIC");
@@ -700,6 +746,9 @@ mod tests {
             }
             other => panic!("expected a still image, got {other:?}"),
         }
+        let (width, height, reloaded) = reload_still_pixels(&png_path).unwrap();
+        assert_eq!((width, height), (2, 2));
+        assert_eq!(reloaded.len(), 16);
 
         let gif_path = directory.join("sample.gif");
         let mut encoder = GifEncoder::new(File::create(&gif_path).unwrap());

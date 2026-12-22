@@ -1,0 +1,50 @@
+name: Bug report
+description: Report a crash, visual problem, or unexpected behavior in Duck Image.
+title: "[Bug]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve Duck Image. Please do not attach private photos or personal file paths. A small sample file that reproduces the problem is very helpful when it is safe to share.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Describe the problem and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open ...
+        2. Press ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Duck Image version
+      description: Shown in Settings > About.
+      placeholder: "0.2.0"
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      placeholder: "Windows 10 22H2 or Windows 11 24H2"
+    validations:
+      required: true
+  - type: textarea
+    id: media
+    attributes:
+      label: Sample media or screenshot
+      description: If the issue involves a specific file, describe its format and dimensions, or attach a non-private sample.
+  - type: textarea
+    id: extra
+    attributes:
+      label: Additional context
+      description: Any error message, display scaling, or other details that may help.

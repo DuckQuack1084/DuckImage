@@ -99,27 +99,26 @@ Additional rules:
 
 ## 6. Send feedback dialog
 
-The current dialog copies feedback (plus optional system details) to the
-clipboard. That is honest and privacy-friendly, but the next step should be
-explicit:
+Implemented flow (v0.2): the dialog builds a report locally and hands it to
+GitHub Issues in the user's browser. Nothing is sent by the app itself.
 
-- Change the button label to **"Copy feedback"** (already done) and follow it
-  with a toast that says where it went, e.g. *"Feedback copied. Paste it into
-  the GitHub issue or email."* If a direct link exists, offer **"Open issue
-  page"** next to it.
-- Never imply the text was sent if it was only copied. If a server-backed
-  submit is added later, show a real pending/success/failure state and keep
-  the user's draft on failure.
-- Validate the empty case inline (disable Copy when empty, or show the hint
-  under the text box) instead of firing an info toast. The existing
-  `"Write a short message first."` toast vanishes while the user is still
-  looking at the dialog.
-- Keep the system-details checkbox opt-in, show exactly what will be included
-  (app version, OS, theme? no file paths or image content), and default it to
-  on or off consistently with the privacy promise. Current default is on and
-  labeled — make the preview available if fields grow.
-- On success, clear the draft only after copying succeeds; on failure keep the
-  text and explain why the clipboard was unavailable.
+- **Open GitHub issue** copies the report to the clipboard and opens
+  `https://github.com/DuckQuack1084/DuckImage/issues/new` with a prefilled
+  title and body. If the encoded body would make the URL too long, the issue
+  opens with only the title and the full report stays on the clipboard to paste.
+- **Copy report** is the fallback for users who prefer email, chat, or a manual
+  issue. Both actions show a toast that says the report was copied and where to
+  go next; neither ever claims the report was already submitted.
+- Validation is inline under the text box: an empty message shows
+  `"Write a short message first."` without a toast, and the hint clears as soon
+  as typing resumes. Copy/Open failures stay in the dialog and keep the draft.
+- Diagnostics are opt-in via the checkbox and are labeled explicitly: app
+  version (`CARGO_PKG_VERSION`), OS/architecture, Windows build, theme, current
+  media format/dimensions/category, and a sanitized last-load error with local
+  paths/names replaced. They never include file names, paths, or image contents,
+  and the dialog says so next to the checkbox.
+- The draft clears only after the clipboard copy succeeds. The fixed 4000
+  character limit keeps reports readable inside an issue form.
 
 ## 7. Consistency checklist
 
@@ -139,8 +138,9 @@ explicit:
 
 1. Add `action` / `sticky` / `created_at` fields to `Toast` and pause-on-hover
    timing in `DuckApp::draw_toast`.
-2. Add an inline hint under the feedback text box and a clearer success toast
-   in `copy_feedback_to_clipboard`.
+2. ~~Add an inline hint under the feedback text box and a clearer success toast
+   in `copy_feedback_to_clipboard`.~~ Done in v0.2 along with the GitHub issue
+   flow.
 3. De-duplicate identical messages in `show_toast` and make errors sticky.
 4. Add an Undo action to the Recycle Bin flow if the shell supports restoring
    the last deleted file.

@@ -614,6 +614,11 @@ function Get-MachineInfo {
         Sort-Object -Property Version -Descending | Select-Object -First 1
     $duck = Get-Item -LiteralPath $script:DuckSourceExe
     $hash = (Get-FileHash -LiteralPath $script:DuckSourceExe -Algorithm SHA256).Hash
+    $displayPath = $script:DuckSourceExe
+    $rootPrefix = $script:Root.TrimEnd('\') + '\'
+    if ($displayPath.StartsWith($rootPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+        $displayPath = $displayPath.Substring($rootPrefix.Length)
+    }
     return @{
         Caption = $os.Caption
         Version = $os.Version
@@ -621,7 +626,7 @@ function Get-MachineInfo {
         RamGB = [Math]::Round($os.TotalVisibleMemorySize / 1MB, 1)
         PhotosVersion = if ($package) { $package.Version.ToString() } else { 'not installed' }
         PhotosPackage = if ($package) { $package.PackageFullName } else { 'n/a' }
-        DuckPath = $script:DuckSourceExe
+        DuckPath = $displayPath
         DuckSizeMB = [Math]::Round($duck.Length / 1MB, 2)
         DuckHash = $hash
     }

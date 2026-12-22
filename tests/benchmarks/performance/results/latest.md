@@ -1,6 +1,6 @@
 # Duck Image vs Microsoft Photos - performance benchmark
 
-Generated: 2026-12-22 12:47:07
+Generated: 2026-12-22 13:20:13
 
 ## Environment
 
@@ -9,7 +9,7 @@ Generated: 2026-12-22 12:47:07
 | OS | Microsoft Windows 10 Pro (10.0.19045) |
 | CPU | Intel(R) Core(TM) i5-2310 CPU @ 2.90GHz |
 | RAM | 8 GB |
-| Duck Image | `Duck Image\duck-image.exe` (7.69 MB, SHA256 `73DB127465EA6AD41869B9424F54657E6355EAB8B934AAB21FA64C51ACD40CA3`) |
+| Duck Image | `Duck Image\duck-image.exe` (7.7 MB, SHA256 `DFF890607A0782BEA171010316BBD532CBBFB2B14A4EF1D76E5286E58D590793`) |
 | Microsoft Photos | 2026.11090.22001.0 (`Microsoft.Windows.Photos_2026.11090.22001.0_x64__8wekyb3d8bbwe`) |
 | Test assets | 4000x3000 (12 MP), 6000x4000 (24 MP), 8000x6000 (48 MP) JPEGs; 8 navigation images (1600x1200) |
 
@@ -19,25 +19,25 @@ Median (min-max) in milliseconds from launch until the test image colour is pain
 
 | Image | App | Runs | Window appears (ms) | First frame painted (ms) |
 | --- | --- | ---: | ---: | ---: |
-| 12 MP | Duck Image | 3 | 386.0 (354.1-1024.6) | 548.1 (525.6-1229.4) |
-| 12 MP | Microsoft Photos | 3 | 976.2 (922.6-1631.5) | 1596.3 (1580.4-3023.5) |
-| 24 MP | Duck Image | 5 | 397.8 (372.5-401.0) | 683.1 (671.7-694.1) |
-| 24 MP | Microsoft Photos | 5 | 931.8 (902.3-976.3) | 1609.6 (1598.0-1906.1) |
-| 48 MP | Duck Image | 3 | 384.7 (381.6-607.3) | 1028.7 (979.0-1306.8) |
-| 48 MP | Microsoft Photos | 3 | 1060.1 (996.5-1169.5) | 1917.6 (1712.5-1985.5) |
+| 12 MP | Duck Image | 3 | 432.0 (405.2-1309.7) | 640.6 (593.9-1509.4) |
+| 12 MP | Microsoft Photos | 3 | 1206.7 (1142.2-1989.3) | 2044.2 (1974.7-3026.6) |
+| 24 MP | Duck Image | 5 | 433.0 (402.6-528.2) | 781.0 (745.2-873.9) |
+| 24 MP | Microsoft Photos | 5 | 1174.4 (1141.7-1484.9) | 1978.2 (1920.7-2323.4) |
+| 48 MP | Duck Image | 3 | 450.4 (403.2-468.8) | 1146.5 (1100.5-1215.5) |
+| 48 MP | Microsoft Photos | 3 | 1189.9 (1188.3-1231.5) | 2016.2 (1951.3-2210.6) |
 
 ## Startup and memory after loading a 24 MP JPEG
 
 | Metric | Duck Image | Microsoft Photos |
 | --- | ---: | ---: |
-| Window appears (ms) | 397.8 (372.5-401.0) | 931.8 (902.3-976.3) |
-| First frame painted (ms) | 683.1 (671.7-694.1) | 1609.6 (1598.0-1906.1) |
-| Working set - viewer process (MB) | 181.9 (181.8-185.9) | 160.4 (158.8-170.0) |
-| Working set - all app processes (MB) | 181.9 (181.8-185.9) | 160.6 (159.7-208.9) |
-| Private bytes - viewer process (MB) | 308.8 (308.1-312.3) | 188.3 (187.0-199.0) |
-| Private bytes - all app processes (MB) | 308.8 (308.1-312.3) | 188.9 (187.0-218.5) |
-| Peak working set - all app processes (MB) | 274.3 (274.2-277.6) | 160.6 (159.7-209.4) |
-| CPU time after load (ms) | 859.4 (828.1-906.2) | 3171.9 (2937.5-3546.9) |
+| Window appears (ms) | 433.0 (402.6-528.2) | 1174.4 (1141.7-1484.9) |
+| First frame painted (ms) | 781.0 (745.2-873.9) | 1978.2 (1920.7-2323.4) |
+| Working set - viewer process (MB) | 90.5 (86.7-90.6) | 153.5 (150.9-154.7) |
+| Working set - all app processes (MB) | 90.5 (86.7-90.6) | 155.4 (151.1-156.5) |
+| Private bytes - viewer process (MB) | 216.8 (213.5-218.2) | 182.5 (180.8-185.5) |
+| Private bytes - all app processes (MB) | 216.8 (213.5-218.2) | 183.6 (180.9-187.1) |
+| Peak working set - all app processes (MB) | 250.5 (250.4-250.7) | 155.4 (151.1-156.5) |
+| CPU time after load (ms) | 890.6 (859.4-953.1) | 3437.5 (3328.1-3562.5) |
 
 ## Folder navigation (Right Arrow, next image)
 
@@ -45,8 +45,8 @@ Each of 7 steps waits until the next image colour is painted. Median per-step la
 
 | App | Runs | Completed | Median step (ms) | Fastest step (ms) | Slowest step (ms) | All steps (ms) |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| Duck Image | 2 | 2 / 2 | 60.0 (48.6-94.1) | 48.6 | 94.1 | 67, 59, 94, 90, 71, 60, 51, 62, 56, 49, 60, 58, 52, 61 |
-| Microsoft Photos | 2 | 2 / 2 | 124.5 (59.3-218.7) | 59.3 | 218.7 | 219, 193, 170, 160, 175, 196, 150, 99, 59, 85, 75, 92, 66, 75 |
+| Duck Image | 2 | 2 / 2 | 79.0 (54.6-110.9) | 54.6 | 110.9 | 111, 69, 60, 55, 92, 91, 72, 70, 82, 98, 76, 89, 88, 60 |
+| Microsoft Photos | 2 | 1 / 2 | 95.4 (66.6-128.1) | 66.6 | 128.1 | 128, 93, 67, 95, 99, 114, 82 |
 
 ## Modern format support probe (AVIF / HEIC)
 

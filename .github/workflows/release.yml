@@ -1,0 +1,47 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows-release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Bootstrap local toolchain, FFmpeg, and vendored crates
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools\bootstrap.ps1
+
+      - name: Build release package
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools\package.ps1
+
+      - name: Build installer
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools\build-installer.ps1
+
+      - name: Archive portable build
+        shell: powershell
+        run: Compress-Archive -Path 'Duck Image\*' -DestinationPath 'Duck Image-portable.zip' -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: duck-image-windows-x64
+          path: |
+            Duck Image Setup.exe
+            Duck Image-portable.zip
+
+      - name: Publish GitHub release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            Duck Image Setup.exe
+            Duck Image-portable.zip
+          generate_release_notes: true

@@ -13,6 +13,22 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const GITHUB_REPO_URL: &str = "https://github.com/DuckQuack1084/DuckImage";
+pub const MAX_FEEDBACK_CHARS: usize = 4000;
+
+fn percent_encode(text: &str) -> String {
+    let mut encoded = String::with_capacity(text.len());
+    for byte in text.as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                encoded.push(char::from(*byte));
+            }
+            other => encoded.push_str(&format!("%{other:02X}")),
+        }
+    }
+    encoded
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
@@ -326,6 +342,7 @@ pub struct DuckApp {
     pub feedback_open: bool,
     pub feedback_text: String,
     pub feedback_include_system: bool,
+    pub feedback_error: Option<String>,
     pub sampled_pixel: Option<(u32, u32, [u8; 4])>,
     pub fullscreen: bool,
     /// In fullscreen the bars are hidden until the pointer approaches an edge.
@@ -390,6 +407,7 @@ impl DuckApp {
             feedback_open: false,
             feedback_text: String::new(),
             feedback_include_system: true,
+            feedback_error: None,
             sampled_pixel: None,
             fullscreen: false,
             chrome_visible: true,
@@ -964,10 +982,16 @@ impl DuckApp {
     }
 
     pub fn copy_image(&mut self) {
-        let Some((width, height, pixels)) = self.media.as_ref().and_then(LoadedMedia::copy_pixels)
-        else {
+        let Some(media) = &self.media else {
             self.show_toast("No frame is available to copy yet.", ToastKind::Info);
             return;
+        };
+        let (width, height, pixels) = match media.copy_pixels() {
+            Ok(frame) => frame,
+            Err(error) => {
+                self.show_toast(error, ToastKind::Error);
+                return;
+            }
         };
         match arboard::Clipboard::new() {
             Ok(mut clipboard) => match clipboard.set_image(arboard::ImageData {
@@ -1006,10 +1030,7 @@ impl DuckApp {
 
     pub fn export_frame(&mut self) {
         let Some(media) = &self.media else { return };
-        if !media
-            .copy_pixels()
-            .is_some_and(|(width, height, _)| width > 0 && height > 0)
-        {
+        if !media.has_frame() {
             self.show_toast(
                 "Wait for the first frame before exporting.",
                 ToastKind::Info,
@@ -1343,14 +1364,19 @@ impl DuckApp {
         let Some(source) = self.current_path.clone() else {
             return;
         };
-        let Some((pixel_width, pixel_height, pixels)) =
-            self.media.as_ref().and_then(LoadedMedia::copy_pixels)
-        else {
+        let Some(media) = &self.media else {
             self.show_toast(
                 "Wait for the frame to finish loading before resizing.",
                 ToastKind::Info,
             );
             return;
+        };
+        let (pixel_width, pixel_height, pixels) = match media.copy_pixels() {
+            Ok(frame) => frame,
+            Err(error) => {
+                self.show_toast(error, ToastKind::Error);
+                return;
+            }
         };
         let stem = source
             .file_stem()
@@ -1459,47 +1485,157 @@ impl DuckApp {
 
     pub fn open_feedback(&mut self) {
         self.feedback_open = true;
+        self.feedback_error = None;
         self.help_open = false;
         self.resize_open = false;
     }
 
-    pub fn copy_feedback_to_clipboard(&mut self) {
+    fn windows_build() -> String {
+        Command::new("cmd.exe")
+            .args(["/C", "ver"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .ok()
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+            .map(|build| {
+                build
+                    .trim_start_matches("Microsoft Windows [Version ")
+                    .trim_end_matches(']')
+                    .to_owned()
+            })
+            .unwrap_or_default()
+    }
+
+    fn sanitized_error(&self, message: &str) -> String {
+        let mut text = message.to_owned();
+        if let Some(path) = &self.current_path {
+            text = text.replace(&Preferences::display_path(path), "<file>");
+            if let Some(parent) = path.parent() {
+                text = text.replace(&Preferences::display_path(parent), "<folder>");
+            }
+            if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
+                text = text.replace(name, "<file>");
+            }
+        }
+        text.replace(['\r', '\n'], " ")
+    }
+
+    fn feedback_report(&self) -> String {
         let mut body = self.feedback_text.trim().to_owned();
-        if body.is_empty() {
-            self.show_toast("Write a short message first.", ToastKind::Info);
+        if !self.feedback_include_system {
+            return body;
+        }
+        body.push_str("\n\n---\nDuck Image ");
+        body.push_str(APP_VERSION);
+        body.push('\n');
+        body.push_str(&format!(
+            "System: {} ({})\n",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        ));
+        let build = Self::windows_build();
+        if !build.is_empty() {
+            body.push_str(&format!("Windows build: {build}\n"));
+        }
+        body.push_str(&format!(
+            "Theme: {}\n",
+            match self.preferences.theme {
+                ThemeChoice::Dark => "Dark",
+                ThemeChoice::Light => "Light",
+            }
+        ));
+        if let Some(media) = &self.media {
+            let dimensions = media.dimensions();
+            body.push_str(&format!(
+                "Media: {} {}x{} ({})\n",
+                media.format_label(),
+                dimensions[0].round() as u32,
+                dimensions[1].round() as u32,
+                media.kind().label()
+            ));
+        }
+        if let Some(error) = &self.load_error {
+            body.push_str(&format!("Last error: {}\n", self.sanitized_error(error)));
+        }
+        body
+    }
+
+    fn validate_feedback(&mut self) -> Option<String> {
+        let message = self.feedback_text.trim().to_owned();
+        if message.is_empty() {
+            let error = "Write a short message first.".to_owned();
+            self.feedback_error = Some(error.clone());
+            return None;
+        }
+        self.feedback_error = None;
+        Some(message)
+    }
+
+    pub fn copy_feedback_to_clipboard(&mut self) {
+        if self.validate_feedback().is_none() {
             return;
         }
-        if self.feedback_include_system {
-            body.push_str("\n\n---\nDuck Image 0.1.0\n");
-            body.push_str(&format!(
-                "System: {} ({})\n",
-                std::env::consts::OS,
-                std::env::consts::ARCH
-            ));
-            body.push_str("Windows build: ");
-            let build = Command::new("cmd.exe")
-                .args(["/C", "ver"])
-                .creation_flags(CREATE_NO_WINDOW)
-                .output()
-                .ok()
-                .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
-                .unwrap_or_default();
-            body.push_str(build.trim_start_matches("Microsoft Windows [Version ").trim_end_matches(']'));
-            body.push('\n');
-        }
+        let body = self.feedback_report();
         match arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(body)) {
             Ok(()) => {
                 self.feedback_open = false;
                 self.feedback_text.clear();
+                self.feedback_error = None;
+                self.show_toast("Feedback copied to the clipboard.", ToastKind::Success);
+            }
+            Err(error) => {
+                let message = format!("Could not copy feedback: {error}");
+                self.feedback_error = Some(message.clone());
+                self.show_toast(message, ToastKind::Error);
+            }
+        }
+    }
+
+    pub fn open_feedback_issue(&mut self, ctx: &Context) {
+        let Some(message) = self.validate_feedback() else {
+            return;
+        };
+        let report = self.feedback_report();
+        let summary: String = message
+            .lines()
+            .next()
+            .unwrap_or("Feedback")
+            .trim()
+            .chars()
+            .take(72)
+            .collect();
+        let title = format!("Feedback: {summary}");
+        let mut url = format!(
+            "{GITHUB_REPO_URL}/issues/new?title={}&body={}",
+            percent_encode(&title),
+            percent_encode(&report)
+        );
+        let body_prefilled = url.len() <= 7500;
+        if !body_prefilled {
+            url = format!(
+                "{GITHUB_REPO_URL}/issues/new?title={}",
+                percent_encode(&title)
+            );
+        }
+        let copied = arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(report));
+        ctx.open_url(egui::OpenUrl::new_tab(url));
+        match copied {
+            Ok(()) => {
+                self.feedback_open = false;
+                self.feedback_text.clear();
+                self.feedback_error = None;
                 self.show_toast(
-                    "Feedback copied to clipboard. Paste it into a message to the developer.",
+                    if body_prefilled {
+                        "Report copied and the GitHub issue page opened. Review it, then submit the issue."
+                    } else {
+                        "Report copied and the GitHub issue page opened. Paste the report into the issue, then submit it."
+                    },
                     ToastKind::Success,
                 );
             }
-            Err(error) => self.show_toast(
-                format!("Could not copy feedback: {error}"),
-                ToastKind::Error,
-            ),
+            Err(error) => {
+                self.feedback_error = Some(format!("Could not copy the report: {error}"));
+            }
         }
     }
 
@@ -1557,7 +1693,7 @@ impl DuckApp {
             self.loading = false;
             match response.result {
                 Ok(decoded) => {
-                    self.media = Some(LoadedMedia::new(decoded, ctx));
+                    self.media = Some(LoadedMedia::new(decoded, &response.path, ctx));
                     self.load_error = None;
                     let name = response
                         .path
@@ -1621,10 +1757,10 @@ impl DuckApp {
     fn prune_thumbnail_cache(&mut self) {
         // Crisp 768 px thumbnails cost roughly 1–1.5 MB each, so keep the cache
         // bounded and evict the least recently drawn ones first.
-        const MAX_TEXTURES: usize = 160;
-        const TARGET_TEXTURES: usize = 120;
-        const MAX_BYTES: usize = 256 * 1024 * 1024;
-        const TARGET_BYTES: usize = 192 * 1024 * 1024;
+        const MAX_TEXTURES: usize = 120;
+        const TARGET_TEXTURES: usize = 90;
+        const MAX_BYTES: usize = 128 * 1024 * 1024;
+        const TARGET_BYTES: usize = 96 * 1024 * 1024;
         let bytes: usize = self
             .thumbnail_textures
             .values()
@@ -1701,6 +1837,7 @@ impl DuckApp {
                 self.resize_error = None;
             } else if self.feedback_open {
                 self.feedback_open = false;
+                self.feedback_error = None;
             } else if self.delete_confirm_open {
                 self.delete_confirm_open = false;
                 self.delete_targets.clear();
@@ -2019,5 +2156,14 @@ mod tests {
         assert!((layout.size.y - 400.0).abs() < 0.001);
         assert!((layout.bounds.x - 400.0).abs() < 0.001);
         assert!((layout.bounds.y - 800.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn feedback_url_encoding_escapes_reserved_characters() {
+        assert_eq!(
+            percent_encode("Duck Image 0.2.0? a&b=c\n"),
+            "Duck%20Image%200.2.0%3F%20a%26b%3Dc%0A"
+        );
+        assert_eq!(percent_encode("a-b_c.d~"), "a-b_c.d~");
     }
 }

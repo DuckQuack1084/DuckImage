@@ -1651,16 +1651,16 @@ pub fn feedback_dialog(app: &mut DuckApp, ctx: &Context) {
         .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
         .frame(theme::dialog_frame(theme))
         .show(ctx, |ui| {
-            ui.set_width(430.0);
+            ui.set_width(460.0);
             dialog_header(
                 ui,
                 "Send feedback",
-                "Tell us what's working, what isn't, or what you'd like to see.",
+                "Share a bug, a format request, or an idea. Nothing is sent automatically.",
                 theme,
                 &mut open,
             );
             ui.add_space(10.0);
-            Frame::new()
+            let field = Frame::new()
                 .fill(theme::field_color(theme))
                 .corner_radius(6)
                 .stroke(Stroke::new(1.0_f32, theme::border_color(theme)))
@@ -1670,16 +1670,34 @@ pub fn feedback_dialog(app: &mut DuckApp, ctx: &Context) {
                         TextEdit::multiline(&mut app.feedback_text)
                             .frame(false)
                             .desired_width(f32::INFINITY)
-                            .desired_rows(6)
-                            .hint_text("Write your feedback here…"),
-                    );
+                            .desired_rows(7)
+                            .char_limit(crate::app::MAX_FEEDBACK_CHARS)
+                            .hint_text(
+                                "What happened? What did you expect? Add steps or a sample format if useful.",
+                            ),
+                    )
+                    .changed()
                 });
+            if field.inner && app.feedback_error.is_some() {
+                app.feedback_error = None;
+            }
+            ui.add_space(8.0);
+            ui.add(
+                Label::new(
+                    RichText::new(
+                        "Your report is copied to the clipboard and a GitHub issue page opens. Review it before submitting.",
+                    )
+                    .size(11.5)
+                    .color(theme::muted_text(theme)),
+                )
+                .wrap(),
+            );
             ui.add_space(10.0);
             let mut include = app.feedback_include_system;
             if ui
                 .checkbox(
                     &mut include,
-                    RichText::new("Include app version and Windows build")
+                    RichText::new("Include diagnostics (version, Windows build, theme, media format)")
                         .size(12.5)
                         .color(theme::muted_text(theme)),
                 )
@@ -1687,10 +1705,33 @@ pub fn feedback_dialog(app: &mut DuckApp, ctx: &Context) {
             {
                 app.feedback_include_system = include;
             }
+            ui.add(
+                Label::new(
+                    RichText::new("Diagnostics never include file names, paths, or image contents.")
+                        .size(11.5)
+                        .color(theme::subtle_text(theme)),
+                )
+                .wrap(),
+            );
+            if let Some(error) = &app.feedback_error {
+                ui.add_space(6.0);
+                ui.add(
+                    Label::new(
+                        RichText::new(error)
+                            .size(11.5)
+                            .color(theme::error_text(theme)),
+                    )
+                    .wrap(),
+                );
+            }
             ui.add_space(16.0);
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if theme::primary_button(ui, "Copy feedback", None).clicked() {
+                    let ctx = ui.ctx().clone();
+                    if theme::primary_button(ui, "Open GitHub issue", Some(Icon::Feedback)).clicked() {
+                        app.open_feedback_issue(&ctx);
+                    }
+                    if theme::secondary_button(ui, "Copy report").clicked() {
                         app.copy_feedback_to_clipboard();
                     }
                     if theme::secondary_button(ui, "Cancel").clicked() {
@@ -1701,6 +1742,7 @@ pub fn feedback_dialog(app: &mut DuckApp, ctx: &Context) {
         });
     if !open {
         app.feedback_open = false;
+        app.feedback_error = None;
     }
 }
 

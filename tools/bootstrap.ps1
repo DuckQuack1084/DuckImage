@@ -60,14 +60,30 @@ if ($Media -or $installAll) {
 
 $vendorReady = Test-Path (Join-Path $root "vendor") -PathType Container
 if ($Vendor -or ($installAll -and -not $vendorReady)) {
+    # A fresh clone has no vendor folder yet, but .cargo/config.toml is configured
+    # for offline vendored builds. Temporarily step it aside so cargo can resolve
+    # and vendor dependencies from crates.io, then restore it for normal builds.
+    $cargoConfig = Join-Path $root ".cargo\config.toml"
+    $cargoConfigBackup = Join-Path $env:TEMP "duck-image-cargo-config.toml"
+    $configMoved = $false
+    if (-not $vendorReady -and (Test-Path -LiteralPath $cargoConfig)) {
+        Copy-Item -LiteralPath $cargoConfig -Destination $cargoConfigBackup -Force
+        Remove-Item -LiteralPath $cargoConfig -Force
+        $configMoved = $true
+    }
     Push-Location $root
     try {
-        & (Join-Path $env:CARGO_HOME "bin\cargo.exe") generate-lockfile
-        if ($LASTEXITCODE -ne 0) { throw "Could not resolve dependencies." }
+        if (-not (Test-Path -LiteralPath (Join-Path $root "Cargo.lock"))) {
+            & (Join-Path $env:CARGO_HOME "bin\cargo.exe") generate-lockfile
+            if ($LASTEXITCODE -ne 0) { throw "Could not resolve dependencies." }
+        }
         & (Join-Path $env:CARGO_HOME "bin\cargo.exe") vendor vendor
         if ($LASTEXITCODE -ne 0) { throw "Could not vendor dependencies." }
     } finally {
         Pop-Location
+        if ($configMoved) {
+            Copy-Item -LiteralPath $cargoConfigBackup -Destination $cargoConfig -Force
+        }
     }
 }
 

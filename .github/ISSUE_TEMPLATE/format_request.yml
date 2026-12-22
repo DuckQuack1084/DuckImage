@@ -1,0 +1,28 @@
+name: Image or video format request
+description: Ask for support for another image, animation, or video format.
+title: "[Format]: "
+body:
+  - type: input
+    id: format
+    attributes:
+      label: Format or file extension
+      placeholder: "Example: JXL, RAW/CR3, or a video container"
+    validations:
+      required: true
+  - type: textarea
+    id: use-case
+    attributes:
+      label: How do you use this format?
+      description: Tell us whether you need still viewing, animation playback, thumbnails, or video playback.
+    validations:
+      required: true
+  - type: textarea
+    id: sample
+    attributes:
+      label: Sample file
+      description: If possible, attach a small non-private sample. Mention its dimensions and whether it is animated.
+  - type: input
+    id: version
+    attributes:
+      label: Duck Image version
+      placeholder: "0.2.0"

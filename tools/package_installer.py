@@ -36,6 +36,7 @@ DIST_FILES = [
     "duck-image.exe",
     "duck-image.ico",
     "icons-LICENSE.txt",
+    "LICENSE.txt",
     "Duck Image.cmd",
     "binaries/FFmpeg-LICENSE.txt",
     "binaries/ffmpeg.exe",

@@ -962,7 +962,14 @@ mod tests {
 
     #[test]
     fn probes_and_decodes_bundled_video() {
-        let ffmpeg = find_tool("ffmpeg.exe").unwrap();
+        let Ok(ffmpeg) = find_tool("ffmpeg.exe") else {
+            eprintln!("skipping video decode test: bundled FFmpeg is not installed");
+            return;
+        };
+        if find_tool("ffprobe.exe").is_err() {
+            eprintln!("skipping video decode test: bundled FFprobe is not installed");
+            return;
+        }
         let directory =
             std::env::temp_dir().join(format!("duck-image-video-test-{}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
@@ -1043,7 +1050,14 @@ mod tests {
 
     #[test]
     fn decodes_ffmpeg_backed_still_and_thumbnail() {
-        let ffmpeg = find_tool("ffmpeg.exe").unwrap();
+        let Ok(ffmpeg) = find_tool("ffmpeg.exe") else {
+            eprintln!("skipping FFmpeg still test: bundled FFmpeg is not installed");
+            return;
+        };
+        if find_tool("ffprobe.exe").is_err() {
+            eprintln!("skipping FFmpeg still test: bundled FFprobe is not installed");
+            return;
+        }
         let directory =
             std::env::temp_dir().join(format!("duck-image-still-test-{}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();

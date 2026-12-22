@@ -88,6 +88,7 @@ if (-not ('DuckImageResourceWriter' -as [type])) {
 [DuckImageResourceWriter]::Embed((Join-Path $dist "duck-image.exe"), (Join-Path $dist "duck-image.ico"))
 Copy-Item (Join-Path $PSScriptRoot "register-file-types.ps1") (Join-Path $dist "tools\register-file-types.ps1") -Force
 Copy-Item (Join-Path $root "assets\icons\LICENSE.txt") (Join-Path $dist "icons-LICENSE.txt") -Force
+Copy-Item (Join-Path $root "LICENSE") (Join-Path $dist "LICENSE.txt") -Force
 Copy-Item $ffmpeg (Join-Path $dist "binaries\ffmpeg.exe") -Force
 Copy-Item $ffprobe (Join-Path $dist "binaries\ffprobe.exe") -Force
 $license = Get-ChildItem (Join-Path $root ".downloads") -Filter LICENSE -Recurse |

@@ -6,7 +6,7 @@ use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const IMAGE_EXTENSIONS: &[&str] = &[
@@ -492,20 +492,36 @@ impl Thumbnail {
 impl ThumbnailWorker {
     pub fn new() -> Self {
         let (request_sender, requests) = mpsc::channel::<PathBuf>();
+        let requests = Arc::new(Mutex::new(requests));
         let (result_sender, receiver) = mpsc::channel();
-        std::thread::Builder::new()
-            .name("duck-thumbnails".into())
-            .spawn(move || {
-                while let Ok(path) = requests.recv() {
+        let workers = std::thread::available_parallelism()
+            .map(|count| count.get())
+            .unwrap_or(1)
+            .clamp(1, 3);
+        for index in 0..workers {
+            let requests = Arc::clone(&requests);
+            let result_sender = result_sender.clone();
+            std::thread::Builder::new()
+                .name(format!("duck-thumbnails-{index}"))
+                .spawn(move || loop {
+                    let path = {
+                        let Ok(receiver) = requests.lock() else {
+                            break;
+                        };
+                        let Ok(path) = receiver.recv() else {
+                            break;
+                        };
+                        path
+                    };
                     let result = load_thumbnail(&path)
                         .map(Thumbnail::from_rgba)
                         .map_err(|error| error.to_string());
                     if result_sender.send((path, result)).is_err() {
                         break;
                     }
-                }
-            })
-            .expect("Could not start thumbnail worker");
+                })
+                .expect("Could not start thumbnail worker");
+        }
         Self {
             sender: request_sender,
             receiver,

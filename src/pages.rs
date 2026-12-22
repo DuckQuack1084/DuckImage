@@ -1730,9 +1730,12 @@ pub fn settings_page(app: &mut DuckApp, ctx: &Context) {
                                     FontId::proportional(14.0),
                                     theme::text_color(theme),
                                 );
-                                let description = "Version 0.1.0 · A fast, private viewer for images, animations and videos on Windows.";
+                                let description = format!(
+                                    "Version {} - A fast, private viewer for images, animations and videos on Windows.",
+                                    env!("CARGO_PKG_VERSION")
+                                );
                                 let galley = ui.painter().layout(
-                                    description.to_owned(),
+                                    description,
                                     FontId::proportional(11.5),
                                     theme::muted_text(theme),
                                     (row_width - 180.0).max(160.0),
@@ -1748,7 +1751,7 @@ pub fn settings_page(app: &mut DuckApp, ctx: &Context) {
                                 ui.painter().text(
                                     pos2(row_rect.right() - 20.0, row_rect.center().y),
                                     Align2::RIGHT_CENTER,
-                                    "0.1.0",
+                                    env!("CARGO_PKG_VERSION"),
                                     FontId::proportional(12.0),
                                     theme::muted_text(theme),
                                 );
