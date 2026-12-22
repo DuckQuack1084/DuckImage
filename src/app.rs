@@ -32,7 +32,7 @@ impl GalleryFilter {
     pub fn label(self) -> &'static str {
         match self {
             Self::All => "All items",
-            Self::Images => "Images & GIFs",
+            Self::Images => "Images & animations",
             Self::Videos => "Videos",
         }
     }
@@ -517,7 +517,7 @@ impl DuckApp {
         extensions.sort();
         let dialog = rfd::FileDialog::new()
             .set_title("Open with Duck Image")
-            .add_filter("Images, GIFs, and videos", &extensions);
+            .add_filter("Images, animations, and videos", &extensions);
         let mut dialog = dialog;
         if let Some(folder) = self.current_path.as_ref().and_then(|path| path.parent()) {
             dialog = dialog.set_directory(folder);

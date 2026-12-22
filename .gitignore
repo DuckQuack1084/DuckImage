@@ -19,3 +19,6 @@ Duck Image Setup.exe
 Duck Image-share.zip
 download*
 *.log
+
+# Benchmark scratch assets
+tests/benchmarks/performance/.work/

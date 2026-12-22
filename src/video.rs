@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const MAX_DECODE_EDGE: u32 = 1920;
+const MAX_STILL_BYTES: u64 = 512 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct VideoMetadata {
@@ -825,6 +826,88 @@ pub fn decode_thumbnail(path: &Path, max_width: u32, max_height: u32) -> Result<
         .ok_or_else(|| "Could not read the video preview.".into())
 }
 
+/// Decodes the first frame of a still image that the bundled `image` codecs do not
+/// support (AVIF, HEIC, JPEG 2000, PSD, PCX, and friends) through FFmpeg.
+pub fn decode_image_still(path: &Path) -> Result<RgbaImage, String> {
+    decode_image_frame(path, None)
+}
+
+/// Fast downscaled decode of a still image for gallery thumbnails.
+pub fn decode_image_thumbnail(
+    path: &Path,
+    max_width: u32,
+    max_height: u32,
+) -> Result<RgbaImage, String> {
+    decode_image_frame(path, Some((max_width, max_height)))
+}
+
+fn decode_image_frame(path: &Path, fit: Option<(u32, u32)>) -> Result<RgbaImage, String> {
+    let metadata = probe(path)?;
+    let (mut width, mut height) = (metadata.width, metadata.height);
+    if width == 0 || height == 0 {
+        return Err("This image has no visible pixels.".into());
+    }
+    if u64::from(width) * u64::from(height) * 4 > MAX_STILL_BYTES {
+        return Err(
+            "This image is too large for smooth viewing (maximum 512 MB of pixels).".into(),
+        );
+    }
+    let mut filters = Vec::new();
+    if let Some(orientation) = orientation_filter(metadata.rotation) {
+        filters.push(orientation.to_owned());
+    }
+    if let Some((max_width, max_height)) = fit {
+        let ratio = (f64::from(max_width) / f64::from(width))
+            .min(f64::from(max_height) / f64::from(height))
+            .min(1.0);
+        width = ((f64::from(width) * ratio).round() as u32 / 2 * 2).max(2);
+        height = ((f64::from(height) * ratio).round() as u32 / 2 * 2).max(2);
+        filters.push(format!("scale={width}:{height}"));
+    }
+    let ffmpeg = find_tool("ffmpeg.exe")?;
+    let mut command = Command::new(ffmpeg);
+    command
+        .creation_flags(CREATE_NO_WINDOW)
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostdin",
+            "-noautorotate",
+            "-i",
+        ])
+        .arg(path)
+        .args([
+            "-map",
+            "0:v:0",
+            "-an",
+            "-sn",
+            "-dn",
+            "-frames:v",
+            "1",
+        ]);
+    if !filters.is_empty() {
+        command.args(["-vf"]).arg(filters.join(","));
+    }
+    command.args(["-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"]);
+    let output = command
+        .output()
+        .map_err(|error| format!("Could not start FFmpeg: {error}"))?;
+    if !output.status.success() {
+        let message = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(if message.is_empty() {
+            "Could not decode this image.".into()
+        } else {
+            message
+        });
+    }
+    if output.stdout.len() != width as usize * height as usize * 4 {
+        return Err("Could not read the decoded image.".into());
+    }
+    RgbaImage::from_raw(width, height, output.stdout)
+        .ok_or_else(|| "Could not read the decoded image.".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -954,6 +1037,55 @@ mod tests {
             let _ = process.kill();
             let _ = process.wait();
         }
+
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn decodes_ffmpeg_backed_still_and_thumbnail() {
+        let ffmpeg = find_tool("ffmpeg.exe").unwrap();
+        let directory =
+            std::env::temp_dir().join(format!("duck-image-still-test-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let avif_path = directory.join("sample.avif");
+        let output = Command::new(ffmpeg)
+            .creation_flags(CREATE_NO_WINDOW)
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-nostdin",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=size=80x60:rate=1",
+                "-frames:v",
+                "1",
+                "-c:v",
+                "libaom-av1",
+                "-still-picture",
+                "1",
+            ])
+            .arg(&avif_path)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let metadata = probe(&avif_path).unwrap();
+        assert_eq!((metadata.width, metadata.height), (80, 60));
+        let still = decode_image_still(&avif_path).unwrap();
+        assert_eq!((still.width(), still.height()), (80, 60));
+
+        let thumbnail = decode_image_thumbnail(&avif_path, 32, 32).unwrap();
+        assert_eq!((thumbnail.width(), thumbnail.height()), (32, 24));
+
+        let broken = directory.join("broken.avif");
+        std::fs::write(&broken, b"not an image").unwrap();
+        assert!(decode_image_still(&broken).is_err());
 
         std::fs::remove_dir_all(directory).unwrap();
     }

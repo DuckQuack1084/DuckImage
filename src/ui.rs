@@ -404,7 +404,7 @@ fn draw_welcome(app: &mut DuckApp, ui: &mut Ui, viewport: Rect) {
             ui.add_space(2.0);
             ui.add(
                 egui::Label::new(
-                    egui::RichText::new("A fast, quiet home for your images, GIFs, and videos.")
+                    egui::RichText::new("A fast, quiet home for your images, animations, and videos.")
                         .size(13.5)
                         .color(theme::muted_text(theme)),
                 )
@@ -428,7 +428,7 @@ fn draw_welcome(app: &mut DuckApp, ui: &mut Ui, viewport: Rect) {
             ui.add_space(18.0);
             ui.label(
                 egui::RichText::new(
-                    "PNG  ·  JPG  ·  WEBP  ·  GIF  ·  TIFF  ·  MP4  ·  MKV  ·  MOV",
+                    "PNG  ·  JPG  ·  WEBP  ·  AVIF  ·  HEIC  ·  GIF  ·  TIFF  ·  MP4",
                 )
                 .size(11.0)
                 .color(theme::subtle_text(theme)),
@@ -545,7 +545,7 @@ fn draw_drop_overlay(app: &DuckApp, ctx: &Context, ui: &mut Ui, viewport: Rect) 
     ui.painter().text(
         center + vec2(0.0, 60.0),
         Align2::CENTER_CENTER,
-        "Images, animated GIFs, videos, or a whole folder",
+        "Images, animations, videos, or a whole folder",
         egui::FontId::proportional(13.0),
         Color32::from_rgb(176, 176, 176),
     );

@@ -14,8 +14,8 @@ $icon = Join-Path $root "duck-image.ico"
 if (-not ($Register -or $Unregister)) { $Register = $true }
 if ($Register -and $Unregister) { throw "Choose either -Register or -Unregister." }
 
-$imageExtensions = @("bmp", "dds", "exr", "gif", "hdr", "ico", "jpeg", "jpg", "png", "pnm", "qoi", "tga", "tif", "tiff", "webp")
-$videoExtensions = @("avi", "m4v", "mkv", "mov", "mp4", "mpeg", "mpg", "ogv", "webm", "wmv", "flv", "ts")
+$imageExtensions = @("apng", "avif", "bmp", "dds", "dpx", "exr", "ff", "fit", "fits", "fts", "gif", "hdr", "heic", "heif", "ico", "j2k", "jfif", "jif", "jpe", "jpeg", "jpf", "jp2", "jpg", "jpx", "pam", "pbm", "pcx", "pgm", "png", "pnm", "ppm", "psd", "qoi", "ras", "sgi", "tga", "tif", "tiff", "webp", "xbm", "xpm")
+$videoExtensions = @("3g2", "3gp", "asf", "avi", "divx", "f4v", "flv", "m2t", "m2ts", "m4v", "mkv", "mov", "mp4", "mpeg", "mpg", "mts", "mxf", "ogv", "rm", "rmvb", "ts", "vob", "webm", "wmv")
 $imageProgId = "DuckImage.Image"
 $videoProgId = "DuckImage.Video"
 

@@ -1812,9 +1812,9 @@ pub fn help_window(app: &mut DuckApp, ctx: &Context) {
                         &[
                             (
                                 "Images",
-                                "JPG, PNG, WebP, GIF, BMP, TIFF, ICO, TGA, PNM, DDS, HDR, EXR, QOI",
+                                "JPG, PNG, WebP, AVIF, HEIC, GIF/APNG, BMP, TIFF, ICO, TGA, PNM, DDS, HDR, EXR, QOI, PSD, JP2, PCX",
                             ),
-                            ("Video", "MP4, MKV, MOV, WebM, AVI, MPEG, WMV, and more"),
+                            ("Video", "MP4, MKV, MOV, WebM, AVI, WMV, MPEG, 3GP, and more"),
                             ("Privacy", "Everything opens locally. No uploads, accounts, or telemetry."),
                         ],
                     );

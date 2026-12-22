@@ -1019,10 +1019,22 @@ fn gallery_tile(app: &mut DuckApp, ui: &mut Ui, entry: &LibraryEntry, size: Vec2
         StrokeKind::Inside,
     );
 
-    // Media-type badge (top-left) for GIFs and videos, like Photos.
+    // Media-type badge (top-left) for animations and videos, like Photos.
     let badge = match entry.kind {
         MediaKind::Video => Some(("VIDEO", Icon::Video)),
-        MediaKind::AnimatedImage => Some(("GIF", Icon::Gif)),
+        MediaKind::AnimatedImage => {
+            let extension = entry
+                .name
+                .rsplit_once('.')
+                .map(|(_, extension)| extension.to_ascii_lowercase())
+                .unwrap_or_default();
+            let label = match extension.as_str() {
+                "apng" => "APNG",
+                "webp" => "WEBP",
+                _ => "GIF",
+            };
+            Some((label, Icon::Gif))
+        }
         MediaKind::Image => None,
     };
     if let Some((label, icon)) = badge
@@ -1176,7 +1188,7 @@ fn gallery_empty_state(app: &mut DuckApp, ui: &mut Ui, theme: ThemeChoice) {
             let (heading, description) = if !has_folder {
                 (
                     "Your gallery is empty",
-                    "Open photos, GIFs, or videos from your PC to start browsing.".to_owned(),
+                    "Open photos, animations, or videos from your PC to start browsing.".to_owned(),
                 )
             } else if !has_entries {
                 (
@@ -1479,7 +1491,7 @@ pub fn settings_page(app: &mut DuckApp, ctx: &Context) {
                                     theme,
                                     Some(Icon::Image),
                                     "Canvas background",
-                                    "Choose the fill behind images, GIFs and videos",
+                                    "Choose the fill behind images, animations and videos",
                                     190.0,
                                     32.0,
                                     |ui| {
@@ -1718,7 +1730,7 @@ pub fn settings_page(app: &mut DuckApp, ctx: &Context) {
                                     FontId::proportional(14.0),
                                     theme::text_color(theme),
                                 );
-                                let description = "Version 0.1.0 · A fast, private viewer for images, GIFs and videos on Windows.";
+                                let description = "Version 0.1.0 · A fast, private viewer for images, animations and videos on Windows.";
                                 let galley = ui.painter().layout(
                                     description.to_owned(),
                                     FontId::proportional(11.5),

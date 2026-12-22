@@ -1,7 +1,9 @@
-use crate::library::{MediaKind, classify};
+use crate::library::{self, MediaKind, classify};
 use crate::video::{self, VideoMetadata, VideoPlayer};
 use egui::{ColorImage, Context, TextureHandle, TextureOptions};
 use image::codecs::gif::GifDecoder;
+use image::codecs::png::PngDecoder;
+use image::codecs::webp::WebPDecoder;
 use image::{AnimationDecoder, ImageDecoder, ImageFormat, RgbaImage};
 use std::fs::File;
 use std::io::BufReader;
@@ -19,6 +21,7 @@ pub enum DecodedMedia {
         pixels: RgbaImage,
     },
     Animated {
+        format: String,
         frames: Vec<AnimationFrame>,
     },
     Video {
@@ -40,6 +43,7 @@ pub enum LoadedMedia {
         texture: TextureHandle,
     },
     Animated {
+        format: String,
         frames: Vec<AnimationFrame>,
         frame_index: usize,
         elapsed: f32,
@@ -68,7 +72,7 @@ impl LoadedMedia {
                     texture,
                 }
             }
-            DecodedMedia::Animated { frames } => {
+            DecodedMedia::Animated { format, frames } => {
                 let first = frames.first().expect("Animated media always has a frame");
                 let texture = ctx.load_texture(
                     "duck-animation-frame",
@@ -82,6 +86,7 @@ impl LoadedMedia {
                     TextureOptions::LINEAR,
                 );
                 Self::Animated {
+                    format,
                     frames,
                     frame_index: 0,
                     elapsed: 0.0,
@@ -156,7 +161,7 @@ impl LoadedMedia {
     pub fn format_label(&self) -> String {
         match self {
             Self::Still { format, .. } => format.clone(),
-            Self::Animated { .. } => "GIF".into(),
+            Self::Animated { format, .. } => format.clone(),
             Self::Video(player) => player.metadata.codec.clone(),
         }
     }
@@ -396,14 +401,64 @@ impl LoadedMedia {
 
 pub fn load(path: &Path) -> Result<DecodedMedia, String> {
     match classify(path) {
-        Some(MediaKind::AnimatedImage) => load_gif(path),
+        Some(MediaKind::AnimatedImage | MediaKind::Image) => load_image(path),
         Some(MediaKind::Video) => Ok(DecodedMedia::Video {
             path: path.to_path_buf(),
             metadata: video::probe(path)?,
         }),
-        Some(MediaKind::Image) => load_still(path),
         None => Err("Duck Image does not recognize this file type.".into()),
     }
+}
+
+fn load_image(path: &Path) -> Result<DecodedMedia, String> {
+    match library::extension(path).as_deref() {
+        Some("gif") => return load_gif(path),
+        Some("apng") | Some("png") => {
+            if is_apng(path)? {
+                return load_apng(path);
+            }
+        }
+        Some("webp") => {
+            if is_animated_webp(path)? {
+                return load_animated_webp(path);
+            }
+        }
+        _ => {}
+    }
+    if library::uses_ffmpeg_image(path) {
+        return load_ffmpeg_still(path);
+    }
+    load_still(path)
+}
+
+fn is_apng(path: &Path) -> Result<bool, String> {
+    let reader = image::ImageReader::open(path)
+        .map_err(|error| format!("Could not open this image: {error}"))?
+        .with_guessed_format()
+        .map_err(|error| format!("Could not identify the image: {error}"))?;
+    if reader.format() != Some(ImageFormat::Png) {
+        return Ok(false);
+    }
+    let file = File::open(path).map_err(|error| error.to_string())?;
+    let decoder = PngDecoder::new(BufReader::new(file))
+        .map_err(|error| format!("Could not open this PNG: {error}"))?;
+    decoder
+        .is_apng()
+        .map_err(|error| format!("Could not read this PNG: {error}"))
+}
+
+fn is_animated_webp(path: &Path) -> Result<bool, String> {
+    let reader = image::ImageReader::open(path)
+        .map_err(|error| format!("Could not open this image: {error}"))?
+        .with_guessed_format()
+        .map_err(|error| format!("Could not identify the image: {error}"))?;
+    if reader.format() != Some(ImageFormat::WebP) {
+        return Ok(false);
+    }
+    let file = File::open(path).map_err(|error| error.to_string())?;
+    let decoder = WebPDecoder::new(BufReader::new(file))
+        .map_err(|error| format!("Could not open this WebP: {error}"))?;
+    Ok(decoder.has_animation())
 }
 
 fn load_still(path: &Path) -> Result<DecodedMedia, String> {
@@ -428,15 +483,59 @@ fn load_still(path: &Path) -> Result<DecodedMedia, String> {
     })
 }
 
+fn load_ffmpeg_still(path: &Path) -> Result<DecodedMedia, String> {
+    let pixels = video::decode_image_still(path)?;
+    Ok(DecodedMedia::Still {
+        format: ffmpeg_format_name(path).into(),
+        pixels,
+    })
+}
+
 fn load_gif(path: &Path) -> Result<DecodedMedia, String> {
     let file = File::open(path).map_err(|error| error.to_string())?;
     let decoder = GifDecoder::new(BufReader::new(file))
         .map_err(|error| format!("Could not open this GIF: {error}"))?;
-    let (canvas_width, canvas_height) = decoder.dimensions();
+    let dimensions = decoder.dimensions();
+    collect_animation(decoder, dimensions, "GIF")
+}
+
+fn load_apng(path: &Path) -> Result<DecodedMedia, String> {
+    let file = File::open(path).map_err(|error| error.to_string())?;
+    let decoder = PngDecoder::new(BufReader::new(file))
+        .map_err(|error| format!("Could not open this APNG: {error}"))?;
+    let dimensions = decoder.dimensions();
+    let decoder = decoder
+        .apng()
+        .map_err(|error| format!("Could not read this APNG: {error}"))?;
+    collect_animation(decoder, dimensions, "APNG")
+}
+
+fn load_animated_webp(path: &Path) -> Result<DecodedMedia, String> {
+    let file = File::open(path).map_err(|error| error.to_string())?;
+    let decoder = WebPDecoder::new(BufReader::new(file))
+        .map_err(|error| format!("Could not open this WebP: {error}"))?;
+    let dimensions = decoder.dimensions();
+    collect_animation(decoder, dimensions, "Animated WebP")
+}
+
+fn collect_animation<'a, D>(
+    decoder: D,
+    (canvas_width, canvas_height): (u32, u32),
+    format: &'static str,
+) -> Result<DecodedMedia, String>
+where
+    D: AnimationDecoder<'a>,
+{
+    if u64::from(canvas_width) * u64::from(canvas_height) * 4 > MAX_ANIMATION_BYTES {
+        return Err(
+            "This animation is too large for smooth playback (maximum 512 MB of frames).".into(),
+        );
+    }
     let mut frames = Vec::new();
     let mut total_bytes = 0_u64;
     for frame in decoder.into_frames() {
-        let frame = frame.map_err(|error| format!("Could not decode a GIF frame: {error}"))?;
+        let frame =
+            frame.map_err(|error| format!("Could not decode an animation frame: {error}"))?;
         if frames.len() >= MAX_ANIMATION_FRAMES {
             return Err(
                 "This animation has too many frames for smooth playback (maximum 1,200).".into(),
@@ -472,9 +571,30 @@ fn load_gif(path: &Path) -> Result<DecodedMedia, String> {
         frames.push(AnimationFrame { pixels, delay });
     }
     if frames.is_empty() {
-        return Err("This GIF does not contain any frames.".into());
+        return Err(format!("This {format} does not contain any frames."));
     }
-    Ok(DecodedMedia::Animated { frames })
+    Ok(DecodedMedia::Animated {
+        format: format.into(),
+        frames,
+    })
+}
+
+fn ffmpeg_format_name(path: &Path) -> &'static str {
+    match library::extension(path).as_deref() {
+        Some("avif") => "AVIF",
+        Some("heic") => "HEIC",
+        Some("heif") => "HEIF",
+        Some("jp2" | "j2k" | "jpf" | "jpx") => "JPEG 2000",
+        Some("pcx") => "PCX",
+        Some("psd") => "PSD",
+        Some("sgi") => "SGI",
+        Some("ras") => "Sun Raster",
+        Some("xbm") => "XBM",
+        Some("xpm") => "XPM",
+        Some("dpx") => "DPX",
+        Some("fits" | "fit" | "fts") => "FITS",
+        _ => "IMAGE",
+    }
 }
 
 fn image_format_name(format: ImageFormat) -> &'static str {
@@ -542,6 +662,16 @@ mod tests {
         assert_eq!((0.0_f32).clamp(0.01, 10.0), 0.01);
         assert_eq!((100.0_f32).clamp(0.01, 10.0), 10.0);
         assert_eq!(image_format_name(ImageFormat::WebP), "WebP");
+        assert_eq!(image_format_name(ImageFormat::Farbfeld), "Farbfeld");
+    }
+
+    #[test]
+    fn names_ffmpeg_backed_formats() {
+        assert_eq!(ffmpeg_format_name(Path::new("photo.avif")), "AVIF");
+        assert_eq!(ffmpeg_format_name(Path::new("photo.HEIC")), "HEIC");
+        assert_eq!(ffmpeg_format_name(Path::new("scan.jp2")), "JPEG 2000");
+        assert_eq!(ffmpeg_format_name(Path::new("drawing.psd")), "PSD");
+        assert_eq!(ffmpeg_format_name(Path::new("photo.cr2")), "IMAGE");
     }
 
     #[test]
@@ -588,7 +718,8 @@ mod tests {
         }
         drop(encoder);
         match load(&gif_path).unwrap() {
-            DecodedMedia::Animated { frames } => {
+            DecodedMedia::Animated { format, frames } => {
+                assert_eq!(format, "GIF");
                 assert_eq!(frames.len(), 2);
                 assert!((frames[0].delay - 0.1).abs() < 0.001);
                 assert_eq!(

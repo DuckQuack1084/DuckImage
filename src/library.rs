@@ -10,11 +10,20 @@ use std::sync::mpsc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const IMAGE_EXTENSIONS: &[&str] = &[
-    "bmp", "dds", "exr", "gif", "hdr", "ico", "jpeg", "jpg", "png", "pnm", "qoi", "tga", "tif",
-    "tiff", "webp",
+    "apng", "avif", "bmp", "dds", "dpx", "exr", "ff", "fit", "fits", "fts", "gif", "hdr", "heic",
+    "heif", "ico", "j2k", "jfif", "jif", "jpe", "jpeg", "jpf", "jp2", "jpg", "jpx", "pam", "pbm",
+    "pcx", "pgm", "png", "pnm", "ppm", "psd", "qoi", "ras", "sgi", "tga", "tif", "tiff", "webp",
+    "xbm", "xpm",
+];
+/// Extensions decoded through the bundled FFmpeg build. These cover modern and
+/// legacy still formats that the pure-Rust `image` codecs do not implement.
+pub const FFMPEG_IMAGE_EXTENSIONS: &[&str] = &[
+    "avif", "dpx", "fit", "fits", "fts", "heic", "heif", "j2k", "jp2", "jpf", "jpx", "pcx", "psd",
+    "ras", "sgi", "xbm", "xpm",
 ];
 pub const VIDEO_EXTENSIONS: &[&str] = &[
-    "avi", "m4v", "mkv", "mov", "mp4", "mpeg", "mpg", "ogv", "webm", "wmv", "flv", "ts",
+    "3g2", "3gp", "asf", "avi", "divx", "f4v", "flv", "m2t", "m2ts", "m4v", "mkv", "mov", "mp4",
+    "mpeg", "mpg", "mts", "mxf", "ogv", "rm", "rmvb", "ts", "vob", "webm", "wmv",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -28,7 +37,7 @@ impl MediaKind {
     pub fn label(self) -> &'static str {
         match self {
             Self::Image => "Image",
-            Self::AnimatedImage => "Animated GIF",
+            Self::AnimatedImage => "Animated image",
             Self::Video => "Video",
         }
     }
@@ -235,11 +244,16 @@ pub fn extension(path: &Path) -> Option<String> {
 
 pub fn classify(path: &Path) -> Option<MediaKind> {
     match extension(path)?.as_str() {
-        "gif" => Some(MediaKind::AnimatedImage),
+        "gif" | "apng" => Some(MediaKind::AnimatedImage),
         value if IMAGE_EXTENSIONS.contains(&value) => Some(MediaKind::Image),
         value if VIDEO_EXTENSIONS.contains(&value) => Some(MediaKind::Video),
         _ => None,
     }
+}
+
+/// True when still images with this extension should be decoded through FFmpeg.
+pub fn uses_ffmpeg_image(path: &Path) -> bool {
+    extension(path).is_some_and(|value| FFMPEG_IMAGE_EXTENSIONS.contains(&value.as_str()))
 }
 
 pub fn is_supported(path: &Path) -> bool {
@@ -538,6 +552,9 @@ fn load_thumbnail(path: &Path) -> Result<RgbaImage, String> {
     if classify(path) == Some(MediaKind::Video) {
         return video::decode_thumbnail(path, THUMBNAIL_MAX_WIDTH, THUMBNAIL_MAX_HEIGHT);
     }
+    if uses_ffmpeg_image(path) {
+        return video::decode_image_thumbnail(path, THUMBNAIL_MAX_WIDTH, THUMBNAIL_MAX_HEIGHT);
+    }
     let image = image::open(path)
         .map_err(|error| error.to_string())?
         .to_rgba8();
@@ -555,12 +572,22 @@ mod tests {
     #[test]
     fn recognizes_media_extensions_case_insensitively() {
         assert_eq!(classify(Path::new("PHOTO.JPG")), Some(MediaKind::Image));
+        assert_eq!(classify(Path::new("photo.avif")), Some(MediaKind::Image));
+        assert_eq!(classify(Path::new("photo.heic")), Some(MediaKind::Image));
+        assert_eq!(classify(Path::new("scan.psd")), Some(MediaKind::Image));
         assert_eq!(
             classify(Path::new("loop.Gif")),
             Some(MediaKind::AnimatedImage)
         );
+        assert_eq!(
+            classify(Path::new("loop.APNG")),
+            Some(MediaKind::AnimatedImage)
+        );
         assert_eq!(classify(Path::new("clip.MKV")), Some(MediaKind::Video));
+        assert_eq!(classify(Path::new("clip.3gp")), Some(MediaKind::Video));
         assert_eq!(classify(Path::new("notes.txt")), None);
+        assert!(uses_ffmpeg_image(Path::new("photo.AVIF")));
+        assert!(!uses_ffmpeg_image(Path::new("photo.png")));
     }
 
     #[test]
