@@ -17,7 +17,7 @@ __pycache__/
 Duck Image/
 Duck Image Setup.exe
 Duck Image-share.zip
-download*
+/download*
 *.log
 
 # Benchmark scratch assets
