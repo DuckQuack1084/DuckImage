@@ -2052,75 +2052,14 @@ impl Drop for DuckApp {
 }
 
 pub fn duck_icon() -> IconData {
-    const SIZE: u32 = 64;
-    let mut pixels = vec![0_u8; (SIZE * SIZE * 4) as usize];
-    let mut blend = |x: u32, y: u32, fill: [u8; 4], coverage: f32| {
-        let offset = ((y * SIZE + x) * 4) as usize;
-        let old: [u8; 4] = pixels[offset..offset + 4].try_into().unwrap();
-        let source_alpha = coverage * fill[3] as f32 / 255.0;
-        let old_alpha = old[3] as f32 / 255.0;
-        let alpha = source_alpha + old_alpha * (1.0 - source_alpha);
-        if alpha <= 0.0 {
-            return;
-        }
-        for channel in 0..3 {
-            let value = (fill[channel] as f32 * source_alpha
-                + old[channel] as f32 * old_alpha * (1.0 - source_alpha))
-                / alpha;
-            pixels[offset + channel] = value.round().clamp(0.0, 255.0) as u8;
-        }
-        pixels[offset + 3] = (alpha * 255.0).round() as u8;
-    };
-    let pad = 4.0_f32;
-    let min_b = pad;
-    let max_b = SIZE as f32 - pad;
-    let corner_r = 14.0_f32;
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let px = x as f32 + 0.5;
-            let py = y as f32 + 0.5;
-            // Rounded squircle SDF
-            let cx = px.clamp(min_b + corner_r, max_b - corner_r);
-            let cy = py.clamp(min_b + corner_r, max_b - corner_r);
-            let dist = ((px - cx).powi(2) + (py - cy).powi(2)).sqrt() - corner_r;
-            if dist <= 0.5 && px >= min_b && px <= max_b && py >= min_b && py <= max_b {
-                let cov = (0.5 - dist).clamp(0.0, 1.0);
-                if dist >= -2.5 {
-                    blend(x, y, [255, 205, 45, 255], cov);
-                } else {
-                    blend(x, y, [28, 34, 44, 255], cov);
-                }
-            }
-            // Inner mountains & sun
-            if px >= 12.0 && px <= 52.0 && py >= 12.0 && py <= 52.0 {
-                if point_in_triangle((px, py), (13.0, 49.0), (27.0, 25.0), (39.0, 49.0)) {
-                    blend(x, y, [255, 205, 45, 255], 1.0);
-                }
-                if point_in_triangle((px, py), (29.0, 49.0), (41.0, 31.0), (51.0, 49.0)) {
-                    blend(x, y, [245, 137, 32, 255], 1.0);
-                }
-                let sun_d = ((px - 42.0).powi(2) + (py - 21.0).powi(2)).sqrt();
-                if sun_d <= 5.0 {
-                    blend(x, y, [255, 205, 45, 255], (5.0 - sun_d).clamp(0.0, 1.0));
-                }
-            }
-        }
-    }
+    let image = image::load_from_memory(include_bytes!("../assets/app-icon-256.png"))
+        .expect("bundled app icon should be a valid PNG")
+        .to_rgba8();
     IconData {
-        rgba: pixels,
-        width: SIZE,
-        height: SIZE,
+        width: image.width(),
+        height: image.height(),
+        rgba: image.into_raw(),
     }
-}
-
-fn point_in_triangle(point: (f32, f32), a: (f32, f32), b: (f32, f32), c: (f32, f32)) -> bool {
-    let cross = |p: (f32, f32), q: (f32, f32), r: (f32, f32)| {
-        (q.0 - p.0) * (r.1 - p.1) - (q.1 - p.1) * (r.0 - p.0)
-    };
-    let ab = cross(a, b, point);
-    let bc = cross(b, c, point);
-    let ca = cross(c, a, point);
-    (ab >= 0.0 && bc >= 0.0 && ca >= 0.0) || (ab <= 0.0 && bc <= 0.0 && ca <= 0.0)
 }
 
 fn windows_integration_script() -> Option<PathBuf> {

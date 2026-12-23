@@ -3,6 +3,7 @@
 $ErrorActionPreference = "Stop"
 $iconResourceSource = @'
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -21,40 +22,54 @@ public static class DuckImageResourceWriter {
 
     public static void Embed(string executable, string iconPath) {
         byte[] icon = File.ReadAllBytes(iconPath);
-        if (icon.Length < 22 || BitConverter.ToUInt16(icon, 2) != 1) {
+        if (icon.Length < 6 || BitConverter.ToUInt16(icon, 0) != 0 || BitConverter.ToUInt16(icon, 2) != 1) {
             throw new InvalidDataException("The Duck Image ICO file is invalid.");
         }
         int count = BitConverter.ToUInt16(icon, 4);
-        if (count < 1) { throw new InvalidDataException("The Duck Image ICO file has no images."); }
-        int entry = 6;
-        int imageSize = BitConverter.ToInt32(icon, entry + 8);
-        int imageOffset = BitConverter.ToInt32(icon, entry + 12);
-        if (imageSize <= 0 || imageOffset < 0 || imageOffset + imageSize > icon.Length) {
-            throw new InvalidDataException("The Duck Image ICO image data is invalid.");
+        if (count < 1 || icon.Length < 6 + count * 16) {
+            throw new InvalidDataException("The Duck Image ICO file has no images.");
         }
-        byte[] image = new byte[imageSize];
-        Array.Copy(icon, imageOffset, image, 0, imageSize);
-        byte[] group = new byte[20];
+
+        var images = new List<byte[]>(count);
+        byte[] group = new byte[6 + count * 14];
         group[2] = 1;
-        group[4] = 1;
-        group[6] = icon[entry];
-        group[7] = icon[entry + 1];
-        group[8] = icon[entry + 2];
-        ushort planes = BitConverter.ToUInt16(icon, entry + 4);
-        if (planes == 0) { planes = 1; }
-        byte[] planeBytes = BitConverter.GetBytes(planes);
-        Array.Copy(planeBytes, 0, group, 10, 2);
-        Array.Copy(icon, entry + 6, group, 12, 2);
-        byte[] sizeBytes = BitConverter.GetBytes(imageSize);
-        Array.Copy(sizeBytes, 0, group, 14, 4);
-        group[18] = 1;
+        group[4] = (byte)(count & 0xFF);
+        group[5] = (byte)((count >> 8) & 0xFF);
+
+        for (int i = 0; i < count; i++) {
+            int entry = 6 + i * 16;
+            int imageSize = BitConverter.ToInt32(icon, entry + 8);
+            int imageOffset = BitConverter.ToInt32(icon, entry + 12);
+            if (imageSize <= 0 || imageOffset < 0 || imageOffset + imageSize > icon.Length) {
+                throw new InvalidDataException("The Duck Image ICO image data is invalid.");
+            }
+            byte[] image = new byte[imageSize];
+            Array.Copy(icon, imageOffset, image, 0, imageSize);
+            images.Add(image);
+
+            int groupEntry = 6 + i * 14;
+            group[groupEntry] = icon[entry];
+            group[groupEntry + 1] = icon[entry + 1];
+            group[groupEntry + 2] = icon[entry + 2];
+            group[groupEntry + 3] = icon[entry + 3];
+            ushort planes = BitConverter.ToUInt16(icon, entry + 4);
+            if (planes == 0) { planes = 1; }
+            Array.Copy(BitConverter.GetBytes(planes), 0, group, groupEntry + 4, 2);
+            Array.Copy(icon, entry + 6, group, groupEntry + 6, 2);
+            Array.Copy(BitConverter.GetBytes(imageSize), 0, group, groupEntry + 8, 4);
+            ushort resourceId = (ushort)(i + 1);
+            Array.Copy(BitConverter.GetBytes(resourceId), 0, group, groupEntry + 12, 2);
+        }
 
         IntPtr update = BeginUpdateResource(executable, false);
         if (update == IntPtr.Zero) { throw new Win32Exception(Marshal.GetLastWin32Error()); }
         bool completed = false;
         try {
-            if (!UpdateResource(update, ResourceId(3), ResourceId(1), 1033, image, (uint)image.Length)) {
-                throw new Win32Exception(Marshal.GetLastWin32Error());
+            for (int i = 0; i < count; i++) {
+                byte[] image = images[i];
+                if (!UpdateResource(update, ResourceId(3), ResourceId(i + 1), 1033, image, (uint)image.Length)) {
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
+                }
             }
             if (!UpdateResource(update, ResourceId(14), ResourceId(1), 1033, group, (uint)group.Length)) {
                 throw new Win32Exception(Marshal.GetLastWin32Error());

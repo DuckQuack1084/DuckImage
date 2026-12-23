@@ -12,10 +12,7 @@ mod video;
 use app::DuckApp;
 use eframe::NativeOptions;
 use egui::ViewportBuilder;
-use image::codecs::ico::IcoEncoder;
-use image::{ExtendedColorType, ImageEncoder};
 use std::collections::VecDeque;
-use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -73,13 +70,6 @@ fn ensure_app_icon() -> Result<(), Box<dyn std::error::Error>> {
 
 fn write_app_icon() -> Result<(), Box<dyn std::error::Error>> {
     let path = icon_path()?;
-    let icon = app::duck_icon();
-    let file = File::create(path)?;
-    IcoEncoder::new(file).write_image(
-        &icon.rgba,
-        icon.width,
-        icon.height,
-        ExtendedColorType::Rgba8,
-    )?;
+    std::fs::write(path, include_bytes!("../assets/app-icon.ico"))?;
     Ok(())
 }

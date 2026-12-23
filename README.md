@@ -109,7 +109,7 @@ Copyright (c) 2026 DuckQuacky1084.
 | Path | Purpose |
 | --- | --- |
 | `src/` | Application source (`app.rs`, `pages.rs`, `panels.rs`, `library.rs`, `media.rs`, `video.rs`, `theme.rs`, `ui.rs`, `main.rs`). |
-| `assets/` | UI icons (Lucide SVG/PNG) and licenses. |
+| `assets/` | App icon (`app-icon.svg` source and rendered PNG/ICO) and UI icons (Lucide SVG/PNG) and licenses. |
 | `tools/` | Bootstrap/build/test/package scripts, icon tools, and the Rust installer/uninstaller in `tools/installer/`. |
 | `tools/installer/` | Self-contained setup stub and `duck-uninstaller` source. |
 | `docs/feedback-design.md` | Feedback, toast, progress, and error-message design guide and implemented dialog flow. |
