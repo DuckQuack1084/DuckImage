@@ -433,6 +433,8 @@ impl VideoPlayer {
             })
             .is_err()
         {
+            self.audio.stop();
+            self.anchor = None;
             self.error = Some("The video worker stopped unexpectedly.".into());
             self.playing = false;
         }
@@ -459,6 +461,7 @@ impl VideoPlayer {
                         } else {
                             self.playing = false;
                             self.anchor = None;
+                            self.audio.stop();
                             if self.metadata.duration > 0.0 {
                                 self.position = self.metadata.duration;
                             }

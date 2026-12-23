@@ -316,11 +316,12 @@ fn draw_edge_nav(app: &mut DuckApp, ui: &mut Ui, viewport: Rect) {
     let Some(pointer) = ui.ctx().pointer_latest_pos() else {
         return;
     };
-    if !viewport.contains(pointer) {
+    // Show the navigation arrows anywhere over the window instead of only
+    // after the pointer reaches the outer edge. They stay hidden while the
+    // pointer is outside the app (or while a dialog/drawer is open).
+    if !ui.ctx().screen_rect().contains(pointer) {
         return;
     }
-    let near_left = pointer.x < viewport.left() + 84.0;
-    let near_right = pointer.x > viewport.right() - 84.0;
     let theme = app.preferences.theme;
     let fill = if theme == ThemeChoice::Dark {
         Color32::from_white_alpha(30)
@@ -332,7 +333,7 @@ fn draw_edge_nav(app: &mut DuckApp, ui: &mut Ui, viewport: Rect) {
     } else {
         Color32::from_rgb(24, 24, 24)
     };
-    if near_left {
+    {
         let rect = Rect::from_center_size(
             Pos2::new(viewport.left() + 28.0, viewport.center().y),
             vec2(38.0, 38.0),
@@ -347,7 +348,7 @@ fn draw_edge_nav(app: &mut DuckApp, ui: &mut Ui, viewport: Rect) {
             app.navigate(-1);
         }
     }
-    if near_right {
+    {
         let rect = Rect::from_center_size(
             Pos2::new(viewport.right() - 28.0, viewport.center().y),
             vec2(38.0, 38.0),
