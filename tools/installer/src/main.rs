@@ -32,7 +32,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 mod powershell;
 const FOOTER_MAGIC: &[u8; 8] = b"DUCKIS01";
 const FOOTER_LEN: usize = 32;
-const VERSION: &str = "0.2.0";
+const VERSION: &str = "0.2.1";
 
 const MB_OKCANCEL: u32 = 0x0000_0001;
 const MB_YESNO: u32 = 0x0000_0004;

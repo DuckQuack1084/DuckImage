@@ -25,4 +25,4 @@ body:
     id: version
     attributes:
       label: Duck Image version
-      placeholder: "0.2.0"
+      placeholder: "0.2.1"

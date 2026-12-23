@@ -2100,8 +2100,8 @@ mod tests {
     #[test]
     fn feedback_url_encoding_escapes_reserved_characters() {
         assert_eq!(
-            percent_encode("Duck Image 0.2.0? a&b=c\n"),
-            "Duck%20Image%200.2.0%3F%20a%26b%3Dc%0A"
+            percent_encode("Duck Image 0.2.1? a&b=c\n"),
+            "Duck%20Image%200.2.1%3F%20a%26b%3Dc%0A"
         );
         assert_eq!(percent_encode("a-b_c.d~"), "a-b_c.d~");
     }
