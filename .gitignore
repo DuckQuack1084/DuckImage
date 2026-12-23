@@ -16,7 +16,9 @@ __pycache__/
 # Packaged build outputs and local artifacts
 Duck Image/
 Duck Image Setup.exe
+*Setup*.exe
 Duck Image-share.zip
+*.cmd
 /download*
 *.log
 

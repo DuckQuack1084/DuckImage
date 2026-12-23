@@ -25,13 +25,7 @@ Duck Image is a local desktop app: it has no accounts, telemetry, or background 
 
 ## Getting started
 
-The quickest way to run the app is the repository launcher, which bootstraps missing tools, packages the app if needed, and starts it:
-
-```powershell
-.\Duck Image.cmd
-```
-
-Or run the steps manually:
+Bootstrap the local toolchain, fetch FFmpeg, and vendor crates (first run needs network access and writes only inside this repository), then build and package:
 
 ```powershell
 # Download/install Rust, FFmpeg, and vendored crates into this folder.
@@ -49,10 +43,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\package.ps1
 
 # Build the per-user installer .\Duck Image Setup.exe
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\build-installer.ps1
+
+# Launch the packaged app (the packaged launcher or duck-image.exe directly)
+.\Duck Image\Duck Image.cmd
 ```
 
-Toolchains, download caches, vendored crates, FFmpeg binaries, and packaged outputs are
-intentionally not tracked in git. `tools\bootstrap.ps1` recreates them locally. If you
+Toolchains, download caches, vendored crates, FFmpeg binaries, setup installers, `.cmd`
+launchers, and packaged outputs are intentionally not tracked in git. `tools\bootstrap.ps1`
+recreates the dependencies locally. If you
 prefer a standard crates.io build (for example in CI), remove `.cargo\config.toml`
 before running `cargo test --locked`; the workflows under `.github\workflows\` show both
 the offline local build and the online CI build.
