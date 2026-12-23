@@ -9,7 +9,7 @@ Duck Image is a local desktop app: it has no accounts, telemetry, or background 
 - **Gallery** with search, media-type filters, favorites, sort options, and multi-select.
 - **Viewer** with zoom/pan, rotate, flip, filmstrip navigation, fullscreen, slideshow, and file info.
 - **Transforms and export**: resize, save a copy, copy frame to clipboard, export current frame, and save resized image.
-- **Animation and video**: animated GIF, APNG, and animated WebP playback plus video playback through the bundled FFmpeg binaries (`ffmpeg.exe`, `ffprobe.exe`).
+- **Animation and video**: animated GIF, APNG, and animated WebP playback plus real-time video playback with audio and speed control through the bundled FFmpeg binaries (`ffmpeg.exe`, `ffprobe.exe`).
 - **Wide format support**: JPG, PNG, WebP, AVIF, HEIC/HEIF, GIF/APNG, BMP, TIFF, ICO, TGA, PNM, DDS, HDR, EXR, QOI, Farbfeld, PSD, JPEG 2000, PCX, SGI, XBM, XPM, DPX, FITS, and common video containers.
 - **Memory-conscious viewing**: large still images are released from the CPU after upload to the GPU and decoded again only when you copy, export, or resize them.
 - **Isolated viewer windows**: double-clicking or opening media in the gallery launches a separate viewer process, so multiple images/videos can be open side by side.
@@ -108,7 +108,7 @@ Copyright (c) 2026 DuckQuacky1084.
 
 | Path | Purpose |
 | --- | --- |
-| `src/` | Application source (`app.rs`, `pages.rs`, `panels.rs`, `library.rs`, `media.rs`, `video.rs`, `theme.rs`, `ui.rs`, `main.rs`). |
+| `src/` | Application source (`app.rs`, `pages.rs`, `panels.rs`, `library.rs`, `media.rs`, `video.rs`, `audio.rs`, `theme.rs`, `ui.rs`, `main.rs`). |
 | `assets/` | App icon (`app-icon.svg` source and rendered PNG/ICO) and UI icons (Lucide SVG/PNG) and licenses. |
 | `tools/` | Bootstrap/build/test/package scripts, icon tools, and the Rust installer/uninstaller in `tools/installer/`. |
 | `tools/installer/` | Self-contained setup stub and `duck-uninstaller` source. |

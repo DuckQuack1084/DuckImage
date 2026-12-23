@@ -1,8 +1,9 @@
+use crate::audio::AudioPlayer;
 use egui::{Color32, ColorImage, Context, TextureHandle, TextureOptions};
 use image::RgbaImage;
 use serde::Deserialize;
 use std::collections::HashMap;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -280,6 +281,7 @@ pub struct VideoPlayer {
     commands: mpsc::Sender<DecodeCommand>,
     events: mpsc::Receiver<VideoEvent>,
     manager: Option<JoinHandle<()>>,
+    audio: AudioPlayer,
     generation: u64,
     waiting_for_frame: bool,
     anchor: Option<Instant>,
@@ -291,6 +293,7 @@ impl VideoPlayer {
         let (command_sender, commands) = mpsc::channel();
         let (event_sender, events) = mpsc::sync_channel(2);
         let manager_path = path.clone();
+        let audio = AudioPlayer::new(path);
         let manager = std::thread::Builder::new()
             .name("duck-video".into())
             .spawn(move || decode_manager(manager_path, commands, event_sender))
@@ -313,6 +316,7 @@ impl VideoPlayer {
             commands: command_sender,
             events,
             manager,
+            audio,
             generation: 0,
             waiting_for_frame: false,
             anchor: None,
@@ -372,6 +376,7 @@ impl VideoPlayer {
         self.generation += 1;
         self.pending_frame = None;
         let _ = self.commands.send(DecodeCommand::Stop);
+        self.audio.stop();
         self.waiting_for_frame = false;
     }
 
@@ -413,6 +418,11 @@ impl VideoPlayer {
         self.pending_frame = None;
         self.waiting_for_frame = true;
         self.error = None;
+        if !one_frame {
+            self.audio.start(position, self.speed);
+        } else {
+            self.audio.stop();
+        }
         if self
             .commands
             .send(DecodeCommand::Start {
@@ -465,6 +475,7 @@ impl VideoPlayer {
                     self.error = Some(message);
                     self.playing = false;
                     self.anchor = None;
+                    self.audio.stop();
                     self.waiting_for_frame = false;
                 }
                 _ => {}
@@ -473,20 +484,6 @@ impl VideoPlayer {
         self.show_pending_frame(ctx);
         if self.playing {
             self.position = self.current_position();
-        }
-        if self.playing
-            && self.metadata.duration > 0.0
-            && self.current_position() >= self.metadata.duration
-        {
-            if self.loop_playback {
-                self.playing = false;
-                self.anchor = None;
-                self.position = 0.0;
-                self.play();
-            } else {
-                self.pause();
-                self.position = self.metadata.duration;
-            }
         }
     }
 
@@ -521,6 +518,7 @@ impl VideoPlayer {
 
 impl Drop for VideoPlayer {
     fn drop(&mut self) {
+        self.audio.stop();
         let _ = self.commands.send(DecodeCommand::Shutdown);
         if let Some(manager) = self.manager.take() {
             let _ = manager.join();
@@ -683,17 +681,20 @@ fn decode_video(
     if let Some(orientation) = orientation_filter(metadata.rotation) {
         filters.push(orientation.to_owned());
     }
-    filters.push(format!("setpts=(PTS-STARTPTS)/{speed:.6}"));
     if (width, height) != (metadata.width, metadata.height) {
         filters.push(format!("scale={width}:{height}"));
     }
+    // Showinfo writes each frame's timestamp to stderr. The decoder thread
+    // uses those timestamps to pace frames to real time (and to the selected
+    // playback speed) instead of showing them as fast as FFmpeg can decode.
+    filters.push("showinfo=checksum=0".to_owned());
     let mut command = Command::new(ffmpeg);
     command
         .creation_flags(CREATE_NO_WINDOW)
         .args([
             "-hide_banner",
             "-loglevel",
-            "error",
+            "info",
             "-nostdin",
             "-threads",
             "4",
@@ -705,7 +706,7 @@ fn decode_video(
         .arg(path)
         .args(["-map", "0:v:0", "-an", "-sn", "-dn", "-vf"])
         .arg(filters.join(","))
-        .args(["-f", "rawvideo", "-pix_fmt", "rgba"]);
+        .args(["-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "rgba"]);
     if one_frame {
         command.args(["-frames:v", "1"]);
     }
@@ -727,14 +728,24 @@ fn decode_video(
             .map_err(|_| "Video process lock failed.")?;
         *guard = Some(child);
     }
-    if let Some(mut stderr) = stderr {
+    let (pts_sender, pts_receiver) = mpsc::channel::<f64>();
+    if let Some(stderr) = stderr {
         let _ = std::thread::Builder::new()
-            .name("duck-video-stderr".into())
+            .name("duck-video-info".into())
             .spawn(move || {
-                let mut buffer = [0_u8; 1024];
-                while let Ok(size) = stderr.read(&mut buffer) {
-                    if size == 0 {
-                        break;
+                let mut reader = BufReader::new(stderr);
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    match reader.read_line(&mut line) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {
+                            if let Some(pts) = parse_showinfo_pts(&line)
+                                && pts_sender.send(pts).is_err()
+                            {
+                                break;
+                            }
+                        }
                     }
                 }
             });
@@ -744,6 +755,9 @@ fn decode_video(
     }
     let frame_size = width as usize * height as usize * 4;
     let mut buffer = vec![0_u8; frame_size];
+    let mut frame_index = 0_u64;
+    let mut first_pts: Option<f64> = None;
+    let mut epoch: Option<Instant> = None;
     loop {
         if cancelled.load(Ordering::SeqCst) {
             return Ok(());
@@ -756,6 +770,18 @@ fn decode_video(
                 return Ok(());
             }
             return Err(format!("Could not read the decoded video: {error}"));
+        }
+        if !one_frame {
+            let pts = pts_receiver
+                .recv_timeout(Duration::from_millis(250))
+                .unwrap_or(frame_index as f64 / metadata.fps.max(1.0));
+            let start = *first_pts.get_or_insert(pts);
+            let start_time = *epoch.get_or_insert_with(Instant::now);
+            let offset = (pts - start).max(0.0) / speed.max(0.01);
+            let deadline = start_time + Duration::from_secs_f64(offset);
+            if !wait_until(deadline, &cancelled) {
+                return Ok(());
+            }
         }
         if !send_event(
             events,
@@ -782,6 +808,34 @@ fn decode_video(
             let _ = send_event(events, &cancelled, VideoEvent::Ended { generation });
             return Ok(());
         }
+        frame_index += 1;
+    }
+}
+
+/// Extracts the output timestamp from an FFmpeg `showinfo` log line.
+fn parse_showinfo_pts(line: &str) -> Option<f64> {
+    if !line.contains("Parsed_showinfo") {
+        return None;
+    }
+    let start = line.find("pts_time:")? + "pts_time:".len();
+    let rest = &line[start..];
+    let end = rest
+        .find(|character: char| character.is_whitespace())
+        .unwrap_or(rest.len());
+    rest[..end].parse::<f64>().ok()
+}
+
+/// Sleeps until `deadline`, waking periodically so cancellation stays responsive.
+fn wait_until(deadline: Instant, cancelled: &AtomicBool) -> bool {
+    loop {
+        if cancelled.load(Ordering::SeqCst) {
+            return false;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return true;
+        }
+        std::thread::sleep((deadline - now).min(Duration::from_millis(4)));
     }
 }
 
@@ -950,6 +1004,93 @@ mod tests {
         assert_eq!(parse_rate("0/0"), None);
         assert_eq!(format_time(65.4), "1:05");
         assert_eq!(format_time(3661.0), "1:01:01");
+    }
+
+    #[test]
+    fn parses_showinfo_timestamps() {
+        let line = "[Parsed_showinfo_0 @ 00000279a095df40] n:   1 pts:    512 pts_time:0.0333333 duration:    512 fmt:yuv420p s:320x240";
+        assert!((parse_showinfo_pts(line).unwrap() - 0.0333333).abs() < 1e-9);
+        let config = "[Parsed_showinfo_0 @ 00000279a095df40] config in time_base: 1/15360, frame_rate: 30/1";
+        assert_eq!(parse_showinfo_pts(config), None);
+    }
+
+    #[test]
+    fn paces_video_decoding_to_realtime() {
+        let Ok(ffmpeg) = find_tool("ffmpeg.exe") else {
+            eprintln!("skipping video pacing test: bundled FFmpeg is not installed");
+            return;
+        };
+        if find_tool("ffprobe.exe").is_err() {
+            eprintln!("skipping video pacing test: bundled FFprobe is not installed");
+            return;
+        }
+        let directory =
+            std::env::temp_dir().join(format!("duck-image-pacing-test-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let video_path = directory.join("paced.mp4");
+        let output = Command::new(ffmpeg)
+            .creation_flags(CREATE_NO_WINDOW)
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-nostdin",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=size=64x48:rate=20",
+                "-t",
+                "1.0",
+                "-c:v",
+                "mpeg4",
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .arg(&video_path)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let metadata = probe(&video_path).unwrap();
+        let (events, received) = mpsc::sync_channel(64);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let child = Arc::new(Mutex::new(None));
+        let started = Instant::now();
+        decode_video(
+            &video_path,
+            &metadata,
+            0.0,
+            1.0,
+            false,
+            1,
+            cancelled,
+            child,
+            &events,
+        )
+        .unwrap();
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed.as_secs_f64() >= 0.8 && elapsed.as_secs_f64() < 2.5,
+            "1s video should be paced to real time, took {elapsed:?}"
+        );
+
+        let mut frames = 0;
+        let mut ended = false;
+        while let Ok(event) = received.try_recv() {
+            match event {
+                VideoEvent::Frame { generation, .. } if generation == 1 => frames += 1,
+                VideoEvent::Ended { generation } if generation == 1 => ended = true,
+                other => panic!("unexpected video event: {other:?}"),
+            }
+        }
+        assert_eq!(frames, 20);
+        assert!(ended);
+
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
